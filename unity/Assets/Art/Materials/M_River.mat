@@ -34,6 +34,7 @@ Material:
     - _RippleStrength: 0.6
     - _SpecStrength: 1.6
     - _StreakScale: 6
+    - _StreakStrength: 1
     m_Colors:
     - _Absorb: {r: 2.4, g: 1, b: 0.75, a: 0}
     - _DeepColor: {r: 0.05, g: 0.26, b: 0.3, a: 1}
