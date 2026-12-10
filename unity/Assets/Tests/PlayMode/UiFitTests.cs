@@ -22,13 +22,16 @@ namespace Shakutori.Tests
             public string name;
             public int w, h;
             public bool touch, big;
-            public ScreenCase(string name, int w, int h, bool touch, bool big = false)
+            /// <summary>ノッチ・角の丸み・ホームバーで隠れる幅（ピクセル。左・上・右・下）。</summary>
+            public Vector4 notch;
+            public ScreenCase(string name, int w, int h, bool touch, bool big = false, Vector4 notch = default)
             {
                 this.name = name;
                 this.w = w;
                 this.h = h;
                 this.touch = touch;
                 this.big = big;
+                this.notch = notch;
             }
             public override string ToString() => name;
         }
@@ -49,6 +52,14 @@ namespace Shakutori.Tests
             new ScreenCase("タブレット横", 1024, 768, true),
             new ScreenCase("タブレット横 文字大", 1024, 768, true, true),
             new ScreenCase("タブレット縦", 768, 1024, true),
+            // iPhone：ホーム画面から全画面で開くと、上のダイナミックアイランド・下のホームバー（横向きでは左右のノッチ）の所まで画面になる
+            new ScreenCase("iPhone縦 全画面", 393, 852, true, false, new Vector4(0f, 59f, 0f, 34f)),
+            new ScreenCase("iPhone横 全画面", 852, 393, true, false, new Vector4(59f, 0f, 59f, 21f)),
+            new ScreenCase("iPhone横 全画面 文字大", 852, 393, true, true, new Vector4(59f, 0f, 59f, 21f)),
+            // Safari：アドレスバーなどの分だけ、見える所が低い
+            new ScreenCase("iPhone Safari縦", 393, 659, true),
+            new ScreenCase("iPhone Safari横", 852, 342, true, false, new Vector4(59f, 0f, 59f, 0f)),
+            new ScreenCase("iPhone SE Safari縦", 375, 548, true),
         };
 
         readonly List<string> _problems = new List<string>();
@@ -65,6 +76,7 @@ namespace Shakutori.Tests
         {
             if (UI != null)
             {
+                UI.FakeSafeArea = null;
                 UI.EmulateScreen(null);
                 UI.ForceTouch = null;
                 UI.SetPhotoMode(false);
@@ -79,6 +91,7 @@ namespace Shakutori.Tests
             SaveSystem.Settings.textSize = c.big ? 1 : 0;
             UI.ForceTouch = c.touch;
             UI.EmulateScreen(new Vector2Int(c.w, c.h));
+            UI.FakeSafeArea = c.notch == Vector4.zero ? (Vector4?)null : new Vector4(c.notch.x / c.w, c.notch.y / c.h, c.notch.z / c.w, c.notch.w / c.h);
             yield return Settle();
         }
 
@@ -95,7 +108,7 @@ namespace Shakutori.Tests
 
         void Check(ScreenCase c, string screen)
         {
-            _problems.AddRange(Overflows(UI.Root).Select(p => $"[{c.name}] {screen}: {p}"));
+            _problems.AddRange(Overflows(UI.Root, UI.SafeRect).Select(p => $"[{c.name}] {screen}: {p}"));
             Capture(c, screen);
         }
 
@@ -484,10 +497,12 @@ namespace Shakutori.Tests
         /// 見えている文字と、文字の入った箱が、まわりの箱（と画面）からはみ出していないか。
         /// 同じウィンドウ（とタイトル・読み込みの画面）の中で、文字どうしが重なっていないか（スクロールで見えない所は数えない）。
         /// </summary>
-        public static List<string> Overflows(VisualElement root)
+        public static List<string> Overflows(VisualElement root, Rect? safeArea = null)
         {
             var bad = new List<string>();
             var screen = root.panel.visualTree.worldBound;
+            // 文字とウィンドウは、ノッチ・ホームバーに隠れない所（safe）に入っていること。暗い背景などの箱は、画面いっぱいでよい
+            Rect safe = safeArea is Rect sa && sa.width > 1f && sa.height > 1f ? sa : screen;
             var inks = new List<(TextElement te, Rect r, VisualElement win)>();
             root.Query<VisualElement>().ForEach(e =>
             {
@@ -539,8 +554,9 @@ namespace Shakutori.Tests
                         return;
                     }
                 }
-                if (vertical && (r.xMin < screen.xMin - Tol || r.xMax > screen.xMax + Tol || r.yMin < screen.yMin - Tol || r.yMax > screen.yMax + Tol))
-                    bad.Add($"{what} が画面の外に出る（{r} / 画面 {screen}）");
+                Rect lim = text || e.ClassListContains("window") ? safe : screen;
+                if (vertical && (r.xMin < lim.xMin - Tol || r.xMax > lim.xMax + Tol || r.yMin < lim.yMin - Tol || r.yMax > lim.yMax + Tol))
+                    bad.Add($"{what} が画面の外（かノッチ・ホームバーの下）に出る（{r} / 見える所 {lim}）");
 
                 if (!text) return;
                 VisualElement win = null;

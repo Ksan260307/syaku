@@ -52,6 +52,7 @@ namespace Shakutori
 
 #if UNITY_WEBGL && !UNITY_EDITOR
         [DllImport("__Internal")] static extern float ShakuSafeInset(int side);
+        [DllImport("__Internal")] static extern float ShakuCssSize(int axis);
 #endif
 
         VisualElement _root, _hud, _look, _loading, _loadingFill, _title, _fade;
@@ -409,6 +410,34 @@ namespace Shakutori
                 _panel.targetTexture = _fakeTarget;
             }
             _safeTimer = 0f;
+        }
+
+        /// <summary>
+        /// テスト用：まねた画面の、ノッチ・角の丸み・ホームバーで隠れる幅（画面に対する割合。左・上・右・下）。
+        /// null なら、まねた画面には隠れる所がない。
+        /// </summary>
+        public Vector4? FakeSafeArea
+        {
+            get => _fakeSafeArea;
+            set
+            {
+                _fakeSafeArea = value;
+                _safeTimer = 0f;
+            }
+        }
+        Vector4? _fakeSafeArea;
+
+        /// <summary>ノッチなどに隠れない、画面の見える所（パネルの座標）。</summary>
+        public Rect SafeRect
+        {
+            get
+            {
+                var vt = _root?.panel?.visualTree;
+                if (vt == null) return Rect.zero;
+                Rect b = vt.worldBound;
+                Vector4 i = _safeInsets.x < 0f ? Vector4.zero : _safeInsets;
+                return Rect.MinMaxRect(b.xMin + i.x, b.yMin + i.y, b.xMax - i.z, b.yMax - i.w);
+            }
         }
 
         /// <summary>まねた画面の UI がかかれるテクスチャ（テスト用。まねていなければ null）。</summary>
@@ -1659,8 +1688,17 @@ namespace Shakutori
             if (!show) return;
             Vector2 p = RuntimePanelUtils.CameraTransformWorldToPanel(_root.panel, top, cam);
             float t = Time.unscaledTime;
-            _wormZzz.style.left = p.x - 20f + Mathf.Sin(t * 1.3f) * 8f;
-            _wormZzz.style.top = p.y - 44f - Mathf.Repeat(t * 6f, 12f);
+            // 画面のはし（ノッチ・ホームバーの所も）からは出さない
+            Rect safe = SafeRect;
+            float zw = _wormZzz.layout.width > 1f ? _wormZzz.layout.width : 72f, zh = _wormZzz.layout.height > 1f ? _wormZzz.layout.height : 38f;
+            float left = p.x - 20f + Mathf.Sin(t * 1.3f) * 8f, topY = p.y - 44f - Mathf.Repeat(t * 6f, 12f);
+            if (safe.width > zw && safe.height > zh)
+            {
+                left = Mathf.Clamp(left, safe.xMin, safe.xMax - zw);
+                topY = Mathf.Clamp(topY, safe.yMin, safe.yMax - zh);
+            }
+            _wormZzz.style.left = left;
+            _wormZzz.style.top = topY;
             _wormZzz.style.opacity = 0.65f + 0.35f * Mathf.Sin(t * 2f);
         }
 
@@ -2855,11 +2893,13 @@ namespace Shakutori
         }
 
         bool _bigmapFitted;
+        Vector2 _bigmapScreen;
         bool _spreadDirty = true;
         float _spreadSize;
         Vector2 _spreadHere;
         readonly List<Rect> _placedLabels = new List<Rect>();
         readonly Dictionary<VisualElement, float> _labelTop = new Dictionary<VisualElement, float>();
+        readonly Dictionary<VisualElement, float> _labelDx = new Dictionary<VisualElement, float>();
 
         /// <summary>
         /// 小さい地図（スマホなど）では名前の字を少し小さくし、近くの名前と重なるときは、
@@ -2871,6 +2911,7 @@ namespace Shakutori
             _spreadSize = size;
             _spreadHere = here;
             _labelTop.Clear();
+            _labelDx.Clear();
             float font = Mathf.Round(Mathf.Lerp(13f, 16f, Mathf.InverseLerp(340f, 614f, size)));
             _placedLabels.Clear();
             // 「いまここ」（しゃくとりむしの印の上）は動かさないので、先に場所をとっておく
@@ -2885,18 +2926,28 @@ namespace Shakutori
                 float cx = sc.x, cy = sc.y;
                 float below = cy + it.offset.y, above = cy - it.offset.y - h;
                 tries[0] = below; tries[1] = above; tries[2] = below + h; tries[3] = above - h;
-                Rect pick = new Rect(cx - w * 0.5f, below, w, h);
-                foreach (float y in tries)
+                Rect pick = default;
+                bool found = false;
+                foreach (float dx in new[] { 0f, -0.35f, 0.35f })
                 {
-                    var r = new Rect(cx - w * 0.5f, y, w, h);
-                    if (!_placedLabels.Any(p => p.Overlaps(r)))
+                    foreach (float y in tries)
                     {
-                        pick = r;
-                        break;
+                        var r = new Rect(cx - w * 0.5f + dx * w, y, w, h);
+                        if (!_placedLabels.Any(p => p.Overlaps(r)))
+                        {
+                            pick = r;
+                            found = true;
+                            break;
+                        }
                     }
+                    if (found) break;
                 }
+                // （名前の字の幅は、ラベルの幅 200 のまん中に寄せてかかれるので、横にずらす分は left で動かす）
+                l.style.display = found ? DisplayStyle.Flex : DisplayStyle.None;
+                if (!found) continue;
                 _placedLabels.Add(pick);
                 _labelTop[l] = pick.y;
+                _labelDx[l] = pick.center.x - cx;
             }
         }
 
@@ -2906,18 +2957,38 @@ namespace Shakutori
         /// </summary>
         void FitBigMap()
         {
+            float screenH = _root.panel != null ? SafeRect.height : 0f;
+            if (float.IsNaN(screenH) || screenH < 1f) return;
+            float side;
             if (!IsPortrait)
             {
-                if (!_bigmapFitted) return;
-                _bigmap.style.width = StyleKeyword.Null;
-                _bigmap.style.height = StyleKeyword.Null;
-                _bigmapFitted = false;
-                return;
+                // 横向き：ふつうは USS の大きさ（620、低い画面は 430）。ウィンドウが画面に入らないときは、地図の行の高さまで小さく
+                // （ウィンドウは max-height で画面に入り、地図の行がちぢむ。画面が変わったら、もとの大きさからはかりなおす）
+                float full = IsShort ? 430f : 620f;
+                Vector2 scr = new Vector2(SafeRect.width, screenH);
+                if (scr != _bigmapScreen)
+                {
+                    _bigmapScreen = scr;
+                    if (_bigmapFitted)
+                    {
+                        // もとの大きさにもどす（形が変わるので、もう一度よばれる）
+                        _bigmap.style.width = StyleKeyword.Null;
+                        _bigmap.style.height = StyleKeyword.Null;
+                        _bigmapFitted = false;
+                        return;
+                    }
+                }
+                float rowH = _bigmap.parent.contentRect.height;
+                if (float.IsNaN(rowH) || rowH < 1f) return;
+                side = Mathf.Floor(Mathf.Min(full, rowH));
+                if (!_bigmapFitted && side >= full - 0.5f) return;
             }
-            float avail = _bigmap.parent.contentRect.width;
-            float screenH = _root.panel != null ? _root.panel.visualTree.layout.height : 0f;
-            if (float.IsNaN(avail) || avail < 1f || float.IsNaN(screenH) || screenH < 1f) return;
-            float side = Mathf.Floor(Mathf.Min(avail, 480f, screenH * 0.38f));
+            else
+            {
+                float avail = _bigmap.parent.contentRect.width;
+                if (float.IsNaN(avail) || avail < 1f) return;
+                side = Mathf.Floor(Mathf.Min(avail, 480f, screenH * 0.38f));
+            }
             if (!_bigmapFitted || Mathf.Abs(_bigmap.layout.width - side) > 0.5f || Mathf.Abs(_bigmap.layout.height - side) > 0.5f)
             {
                 _bigmap.style.width = side;
@@ -2934,7 +3005,7 @@ namespace Shakutori
             foreach (var it in _bigItems)
             {
                 Vector2 sc = MapToScreen(it.uv, size);
-                it.el.style.left = sc.x + it.offset.x;
+                it.el.style.left = sc.x + it.offset.x + (_labelDx.TryGetValue(it.el, out float dx) ? dx : 0f);
                 it.el.style.top = _labelTop.TryGetValue(it.el, out float top) ? top : sc.y + it.offset.y;
             }
             if (_worm != null && ViewArea == MapArea)
@@ -3488,10 +3559,32 @@ namespace Shakutori
             Vector2 screen = ScreenSize;
             float aspect = screen.x / Mathf.Max(1f, screen.y);
             float k = 1f;
-            if (_touchMode) k = aspect > 1.75f || aspect < 0.6f ? 0.6f : 0.84f;   // スマホ / タブレット
+            if (_touchMode) k = IsPhoneSize(screen) ? 0.6f : 0.84f;   // スマホ / タブレット
             if (SaveSystem.Settings.textSize != 0) k *= 0.86f;                     // 文字を大きく
             var res = new Vector2Int(Mathf.RoundToInt(_baseResolution.x * k), Mathf.RoundToInt(_baseResolution.y * k));
             if (_panel.referenceResolution != res) _panel.referenceResolution = res;
+        }
+
+        /// <summary>
+        /// スマホの大きさの画面か。細長い画面か、短い辺が 600 ポイントより小さい画面
+        /// （iPhone の Safari では、アドレスバーの分だけ見える所が低く、たて長でも縦横の比が 0.6 より大きくなる）。
+        /// </summary>
+        bool IsPhoneSize(Vector2 screen)
+        {
+            float aspect = screen.x / Mathf.Max(1f, screen.y);
+            if (aspect > 1.75f || aspect < 0.6f) return true;
+            float shortSide;
+            if (_fakeScreen != null) shortSide = Mathf.Min(screen.x, screen.y);   // まねた画面の大きさは、ポイントで書く
+            else
+            {
+#if UNITY_WEBGL && !UNITY_EDITOR
+                shortSide = Mathf.Min(ShakuCssSize(0), ShakuCssSize(1));
+#else
+                float dpi = Screen.dpi > 1f ? Screen.dpi : 160f;
+                shortSide = Mathf.Min(screen.x, screen.y) / Mathf.Max(1f, dpi / 160f);
+#endif
+            }
+            return shortSide > 1f && shortSide < 600f;
         }
 
         /// <summary>スマホのノッチや角の丸みにボタンが隠れないよう、HUD を内側に寄せる。</summary>
@@ -3511,8 +3604,8 @@ namespace Shakutori
             Rect sa = Screen.safeArea;
             float sw = Mathf.Max(1, Screen.width), sh = Mathf.Max(1, Screen.height);
             f = new Vector4(sa.xMin / sw, (sh - sa.yMax) / sh, (sw - sa.xMax) / sw, sa.yMin / sh);
-            if (_fakeScreen != null) f = Vector4.zero;
 #endif
+            if (_fakeScreen != null) f = _fakeSafeArea ?? Vector4.zero;
             var inset = new Vector4(Mathf.Clamp(f.x, 0f, 0.2f) * w, Mathf.Clamp(f.y, 0f, 0.2f) * h,
                                     Mathf.Clamp(f.z, 0f, 0.2f) * w, Mathf.Clamp(f.w, 0f, 0.2f) * h);
             if ((inset - _safeInsets).sqrMagnitude < 0.25f) return;
@@ -3521,6 +3614,128 @@ namespace Shakutori
             _hud.style.top = inset.y;
             _hud.style.right = inset.z;
             _hud.style.bottom = inset.w;
+            ApplySafeInsetsToLayers(inset);
+        }
+
+        Vector2 _fitHudScreen;
+        string _fitHudClasses = "";
+
+        /// <summary>
+        /// 低い画面やノッチのある画面で、HUD の物が重ならないようにする（USS の決まった位置で重なるときだけ動かす）。
+        /// ・場所の名前は、目標のパネルのすぐ下へ
+        /// ・操作説明は、場所の名前の下へ。タッチのボタンにかかるなら小さく
+        /// ・チュートリアルのカードは、ミニマップにかかるなら小さく
+        /// 画面の大きさや向きが変わったら、いったん USS の位置にもどして、はかりなおす。
+        /// </summary>
+        void FitHud()
+        {
+            var vt = _root?.panel?.visualTree;
+            if (vt == null || _hud == null) return;
+            var scr = new Vector2(vt.layout.width, vt.layout.height);
+            string cls = (IsPortrait ? "p" : "") + (IsShort ? "s" : "") + (_touchMode ? "t" : "") + SaveSystem.Settings.textSize + _safeInsets;
+            if (scr != _fitHudScreen || cls != _fitHudClasses)
+            {
+                _fitHudScreen = scr;
+                _fitHudClasses = cls;
+                if (_areaName != null) _areaName.style.top = StyleKeyword.Null;
+                if (_help != null)
+                {
+                    _help.style.top = StyleKeyword.Null;
+                    _help.style.scale = StyleKeyword.Null;
+                }
+                if (_tutorialCard != null) _tutorialCard.style.scale = StyleKeyword.Null;
+                return;
+            }
+            var obj = _hud.Q("objectives");
+            bool objShown = obj != null && obj.resolvedStyle.display != DisplayStyle.None && obj.layout.height > 1f;
+            if (objShown && _areaName != null && _areaName.layout.height > 1f && _areaName.parent == obj.parent)
+            {
+                float want = obj.layout.yMax + 4f;
+                if (_areaName.layout.y < want - 0.5f) _areaName.style.top = want;
+            }
+            if (_help != null && _help.layout.height > 1f && _help.parent == _hud)
+            {
+                Rect hr = _help.layout;
+                Rect below = Rect.zero;
+                if (_areaName != null && _areaName.parent == _hud && !string.IsNullOrEmpty(_areaName.text)) below = _areaName.layout;
+                if (objShown && obj.parent == _hud && obj.layout.yMax > below.yMax) below = obj.layout;
+                if (below.height > 1f && hr.Overlaps(below)) _help.style.top = below.yMax + 6f;
+                // タッチのボタン・丸ボタンにかかるなら、左上をそのままに小さく
+                Rect hw = _help.worldBound;
+                float s = 1f;
+                hw.size = new Vector2(_help.layout.width, _help.layout.height);
+                foreach (var b in _hud.Query(className: "touch-button").ToList().Concat(_hud.Query(className: "round-button").ToList()))
+                {
+                    if (b.resolvedStyle.display == DisplayStyle.None || b.worldBound.width < 1f || !VisibleInTree(b)) continue;
+                    Rect bw = b.worldBound;
+                    if (!hw.Overlaps(bw)) continue;
+                    float sx = (bw.xMin - hw.xMin - 6f) / hw.width, sy = (bw.yMin - hw.yMin - 6f) / hw.height;
+                    s = Mathf.Min(s, Mathf.Max(sx, sy));
+                }
+                s = Mathf.Clamp(s, 0.55f, 1f);
+                _help.style.transformOrigin = new TransformOrigin(0f, 0f);
+                _help.style.scale = s < 0.999f ? new Scale(new Vector3(s, s, 1f)) : new StyleScale(StyleKeyword.Null);
+            }
+            if (_tutorialCard != null && _tutorialCard.layout.width > 1f)
+            {
+                var mm = _hud.Q("minimap");
+                float s = 1f;
+                if (mm != null && mm.resolvedStyle.display != DisplayStyle.None && mm.layout.width > 1f)
+                {
+                    // カードは画面のまん中にあるので、上のまん中を中心に小さくする
+                    Rect cw = _tutorialCard.worldBound;
+                    float cx = cw.center.x;
+                    float halfW = _tutorialCard.layout.width * 0.5f;
+                    Rect m = mm.worldBound;
+                    bool below = m.yMax < cw.yMin;
+                    if (!below && cx + halfW > m.xMin - 6f && cx < m.xMin) s = Mathf.Min(s, (m.xMin - 6f - cx) / halfW);
+                }
+                s = Mathf.Clamp(s, 0.6f, 1f);
+                _tutorialCard.style.transformOrigin = new TransformOrigin(Length.Percent(50f), 0f);
+                _tutorialCard.style.scale = s < 0.999f ? new Scale(new Vector3(s, s, 1f)) : new StyleScale(StyleKeyword.Null);
+            }
+        }
+
+        static bool VisibleInTree(VisualElement e)
+        {
+            for (var p = e; p != null; p = p.parent)
+                if (p.resolvedStyle.display == DisplayStyle.None || p.resolvedStyle.visibility == Visibility.Hidden) return false;
+            return true;
+        }
+
+        List<VisualElement> _safePadded;
+
+        /// <summary>
+        /// 地図・メニュー・図鑑などのウィンドウ（と読み込みの画面）も、ノッチ・ホームバーに隠れない所に出す。
+        /// 暗い背景は画面いっぱいのまま、中身だけを内側へ（padding）。画面のふちに付く物（おしらせ・写真モードのボタン・タイトルの説明）は margin で内側へ。
+        /// </summary>
+        void ApplySafeInsetsToLayers(Vector4 inset)
+        {
+            if (_safePadded == null)
+            {
+                _safePadded = _root.Query(className: "overlay").ToList();
+                if (_loading != null) _safePadded.Add(_loading);
+            }
+            foreach (var e in _safePadded)
+            {
+                e.style.paddingLeft = inset.x;
+                e.style.paddingTop = inset.y;
+                e.style.paddingRight = inset.z;
+                e.style.paddingBottom = inset.w;
+            }
+            void Margins(VisualElement e, bool top, bool bottom)
+            {
+                if (e == null) return;
+                e.style.marginLeft = inset.x;
+                e.style.marginRight = inset.z;
+                if (top) e.style.marginTop = inset.y;
+                if (bottom) e.style.marginBottom = inset.w;
+            }
+            Margins(_toasts, true, false);
+            Margins(_root.Q("version"), true, true);
+            Margins(_photoBar, false, true);
+            Margins(_photoHint, false, true);
+            _root.Query(className: "title-hint").ForEach(e => Margins(e, false, true));
         }
 
         /// <summary>いまの UI の基準解像度（テスト用）。</summary>
@@ -3581,6 +3796,7 @@ namespace Shakutori
             UpdateScale();
             UpdateLayoutClasses();
             UpdateSafeArea();
+            FitHud();
             if (IsLoadingVisible)
             {
                 _tipTimer += Time.unscaledDeltaTime;
@@ -3616,6 +3832,8 @@ namespace Shakutori
             if (!phonePortrait) _rotateTimer = 0f;
             else if (playing) _rotateTimer += Time.unscaledDeltaTime;
             _rotateHint.EnableInClassList("hidden", !(phonePortrait && playing && _rotateTimer < 6f));
+            // 地図の大きさ：形が変わったという知らせが来ないこともあるので、開いている間は毎フレームたしかめる（変わらなければ何もしない）
+            if (IsMapOpen) FitBigMap();
 
             if (!playing) return;
 

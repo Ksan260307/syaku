@@ -1571,10 +1571,15 @@
     color: rgb(80, 64, 48);
     flex-shrink: 1;
     white-space: normal;
+    /* 長い行：名前とあたいの幅を 3:2 に先に決めてから、折り返した高さをはかる（字の高さが行に入りきらないことがあった） */
+    flex-grow: 3;
+    flex-basis: 0;
 }
 
 .record-value {
     flex-shrink: 1;
+    flex-grow: 2;
+    flex-basis: 0;
     margin-left: auto;
     font-size: 21px;
     -unity-font-style: bold;
@@ -1835,8 +1840,26 @@
 }
 
 .short .area-chip {
-    height: 40px;
+    height: 34px;
     font-size: 16px;
+    margin-bottom: 4px;
+}
+
+/* 低い画面の地図：右の列（まとめ・凡例・エリア）を、地図の高さに入るようにつめる */
+.short .map-summary {
+    margin-bottom: 4px;
+}
+
+.short .map-legend {
+    min-height: 44px;
+}
+
+.short .map-areas-title {
+    margin-top: 4px;
+}
+
+.short .map-areas {
+    margin-top: 2px;
 }
 
 .short .collection-window {
@@ -2402,9 +2425,9 @@
     -unity-text-auto-size: best-fit 16px 28px;
 }
 
-/* ウィンドウが画面より高くならないよう、設定・凡例だけを縮める */
+/* ウィンドウが画面より高くならないよう、設定・凡例だけを縮める（地図は、横向きでも：低い画面では、地図の絵を行の高さに合わせる） */
 .portrait .pause-window,
-.portrait .map-window,
+.map-window,
 .howto-window {
     max-height: 98%;
 }

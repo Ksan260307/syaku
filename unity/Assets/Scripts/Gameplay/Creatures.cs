@@ -1479,7 +1479,16 @@ namespace Shakutori
                 m.curSpeed = Mathf.MoveTowards(m.curSpeed, wantSpeed, accel * dt);
             }
             move = m.sp.sideways ? Vector3.Cross(m.up, m.fwd) * m.sideSign : m.fwd;
+            Vector3 before = m.pos;
             m.pos += move * (m.curSpeed * dt);
+            // トカゲ（壁にはりつかない）：高い段（砂場のわくなど）のかべに走りこむと、足もとを合わせる線が物の中から出て、
+            // 物の中に入ってしまう。入るところだったら、もとの場所にもどって、向きを変える
+            if (NoCeiling(m) && m.curSpeed > 0.01f && !WorldGenerator.InsideSolid(before + m.up * 0.12f) && WorldGenerator.InsideSolid(m.pos + m.up * 0.12f))
+            {
+                m.pos = before;
+                m.curSpeed = 0f;
+                m.wantFwd = Quaternion.AngleAxis(R(100f, 160f) * Sign(), m.up) * m.fwd;
+            }
             float above = m.bid == "beetle" || m.bid == "kuwagata" ? 1.4f : 0.8f * Mathf.Max(1f, m.scale);   // カブトムシ・クワガタは小さな物をのりこえる
             if (near || (index + _frame) % 4 == 0 || m.fallVel > 0f) SnapToSurface(m, above, 2.5f, true);
             m.fwd = ShakuMath.ProjectOnPlaneSafe(m.fwd, m.up, m.fwd).normalized;

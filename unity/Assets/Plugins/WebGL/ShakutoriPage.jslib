@@ -33,6 +33,11 @@ mergeInto(LibraryManager.library, {
     } catch (e) { return 0; }
   },
 
+  // ページの見える所の大きさ（CSS ピクセル）。axis: 0 横 1 たて。スマホかタブレットかを、画面の短い辺で決めるのに使う
+  ShakuCssSize: function (axis) {
+    try { return axis == 0 ? window.innerWidth : window.innerHeight; } catch (e) { return 0; }
+  },
+
   ShakuVibrate: function (ms) {
     try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) { }
   },
