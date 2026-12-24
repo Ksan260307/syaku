@@ -114,14 +114,15 @@ def reef_blob(mb, center, size, seed, cuts=7, flat_top=None, floor=-0.3, wet=0.3
 
 def barnacle(mb, at, n, r):
     """フジツボ：岩にはりついた、白い小さな火山の形"""
-    prof = [(r, -0.02), (r * 0.95, r * 0.35), (r * 0.62, r * 0.8), (r * 0.42, r * 0.85), (r * 0.3, r * 0.55), (0.0, r * 0.5)]
+    prof = [(r * 1.06, -0.02), (r * 0.9, r * 0.3), (r * 0.66, r * 0.72), (r * 0.52, r * 0.9), (r * 0.4, r * 0.86), (r * 0.3, r * 0.5), (0.0, r * 0.45)]
 
     def cf(t, a, p):
         if t > 0.75:
             return BARNACLE_IN
-        return scalec(BARNACLE, 0.86 + 0.14 * math.sin(a * 6.0))
+        return scalec(BARNACLE, 0.8 + 0.2 * (0.5 + 0.5 * math.cos(a * 6.0)) + 0.06 * t)
     tmp = MB()
-    lathe(tmp, prof, 8, cf)
+    # 6 枚の殻の板：たてのすじと、ぎざぎざの口
+    lathe(tmp, prof, 12, cf, rfn=lambda t, a: 1.0 + (0.05 if t < 0.6 else 0.02) * math.cos(a * 6.0))
     rot = Vector((0, 0, 1)).rotation_difference(n)
     mb.add(tmp, Matrix.Translation(at - n * 0.03) @ rot.to_matrix().to_4x4())
 
@@ -364,13 +365,19 @@ def make_driftwood():
     for k in range(5):
         a = TAU * k / 5 + rnd.uniform(-0.3, 0.3)
         d = Vector((-0.4, math.cos(a), math.sin(a) * 0.8)).normalized()
-        rp = [root + Vector((0.4, 0, 0)), root + d * 1.5, root + d * 2.6 + Vector((0, 0, -0.4))]
-        tube(mb, rp, [0.42, 0.26, 0.0], 8, bc)
+        rp = [root + Vector((0.6, 0, 0)), root + d * 1.1, root + d * 1.9 + Vector((-0.25, 0, -0.1)), root + d * 2.6 + Vector((-0.5, 0, -0.4))]
+        q, rr = kit.bent(rp, [0.62, 0.46, 0.3, 0.1], 4)
+        tube(mb, q + [q[-1] + (q[-1] - q[-2]) * 0.35], rr + [0.0], 9, bc)
     # 折れた枝
     for t, side, ln in ((0.38, 1, 3.4), (0.62, -1, 2.6), (0.8, 1, 1.8)):
         b = pts[int(t * (n - 1))]
-        bp = [b, b + Vector((0.8, 1.6 * side, 0.9)), b + Vector((1.6, ln * side, 1.4))]
-        tube(mb, bp, [0.45, 0.3, 0.0], 9, bc)
+        # 枝は、折れた所で、ぶつっと終わる（とげのように、とがらせない）
+        bp = [b, b + Vector((0.5, 1.2 * side, 0.65)), b + Vector((1.1, (0.62 * ln + 0.3) * side, 1.05)), b + Vector((1.5, ln * side, 1.25))]
+        q, rr = kit.bent(bp, [0.62, 0.46, 0.36, 0.3], 4)
+        ring = tube(mb, q, rr, 10, bc)[-1]
+        cc = mb.v(q[-1] - (q[-1] - q[-2]) * 0.4, hexc("#efe6cf"))
+        for j in range(len(ring)):
+            mb.fc((cc, ring[j], ring[(j + 1) % len(ring)]), hexc("#efe6cf"))
     return build(mb, "Coast_Driftwood")
 
 
@@ -448,49 +455,71 @@ def make_float(look=True):
 # 押せる小物（貝がら・シーグラス）
 # ---------------------------------------------------------------------------
 def make_clam():
-    """ハマグリの片方の殻（ふくらんだ方を上に）"""
+    """ハマグリの片方の殻（ふくらんだ方を上に）：ちょうつがいの所から、年輪のようなすじが広がる"""
     mb = MB()
+    n_ang, n_rad = 44, 12
 
-    def rfn(th):
-        return 0.55 * (1.0 - 0.18 * math.cos(th) - 0.08 * math.cos(2 * th))
+    def outline(th):
+        return 0.5 * (1.0 + 0.1 * math.cos(2 * th + math.pi) - 0.05 * math.cos(3 * th))
+    apex = Vector((0.0, -0.3, 0.0))       # ちょうつがいのちかくの、とがった頂
 
-    def zfn(rho, th):
-        return 0.32 * (1 - rho * rho) + 0.02
+    def pt(rho, th):
+        rim = Vector((math.sin(th), math.cos(th), 0.0)) * outline(th)
+        p = apex.lerp(rim, rho ** 0.85)
+        step = 0.012 * math.sin(rho * 34.0) * sstep(0.1, 0.3, rho)     # 成長のすじ
+        p.z = 0.31 * (1.0 - rho ** 2.6) ** 0.8 + step * (1.0 - rho ** 6) + 0.02
+        return p
 
-    def cf(rho, th, p):
-        ring = 0.5 + 0.5 * math.sin(rho * 26.0)
-        c = mixc(hexc("#efe2c8"), hexc("#b98a62"), 0.35 * ring + 0.35 * sstep(0.4, 1.0, 0.5 + 0.5 * math.sin(th * 3 + 1)))
-        return c
-    polar_sheet(mb, rfn, cf, n_ang=40, n_rad=8, zfn=zfn)
-    ob = build(mb, "Coast_Clam", solidify=0.05)
-    ob.scale = (1.0, 1.0, 1.0)
-    return ob
+    def cf(rho, th):
+        c = mixc(hexc("#f4e8d0"), hexc("#c79a72"), 0.55 * sstep(0.2, 0.9, 0.5 + 0.5 * math.sin(rho * 34.0 + 1.6)) * (0.4 + 0.6 * rho))
+        ray = sstep(0.55, 0.95, 0.5 + 0.5 * math.cos(th * 5 + 0.7))                 # うすい茶の、放射のもよう
+        return mixc(c, hexc("#a8744e"), 0.5 * ray * sstep(0.15, 0.6, rho))
+    rows = [[mb.v(pt(0.0, 0.0), hexc("#a8744e"))]]
+    for k in range(1, n_rad + 1):
+        rows.append([mb.v(pt(k / n_rad, TAU * j / n_ang), cf(k / n_rad, TAU * j / n_ang)) for j in range(n_ang)])
+    for j in range(n_ang):
+        mb.f(rows[0][0], rows[1][(j + 1) % n_ang], rows[1][j])
+    for A, B in zip(rows[1:], rows[2:]):
+        for j in range(n_ang):
+            k = (j + 1) % n_ang
+            mb.f(A[j], A[k], B[k], B[j])
+    return build(mb, "Coast_Clam", solidify=0.05)
 
 
 def make_scallop():
-    """ホタテ：すじのある扇の形"""
+    """ホタテ：扇の形に、もり上がったすじが 11 本。付け根の左右に、三角の耳"""
     mb = MB()
-    a0, a1 = -math.pi * 0.42, math.pi * 0.42
+    ribs = 11
+    a0, a1 = -math.radians(66), math.radians(66)
+    n_ang, n_rad = ribs * 4, 10
+    light, dark, ec = hexc("#fbe2c8"), hexc("#e2925c"), hexc("#eeb184")
 
-    def rfn(th):
-        return 0.62 * (1.0 + 0.03 * math.cos(th * 18))
+    def rib(th):
+        return 0.5 - 0.5 * math.cos((th - a0) / (a1 - a0) * ribs * TAU)      # 0 = みぞ、1 = すじの上
 
-    def zfn(rho, th):
-        return 0.18 * (1 - rho * rho) + 0.035 * abs(math.sin(th * 9)) * rho
-
-    def cf(rho, th, p):
-        rib = 0.5 + 0.5 * math.cos(th * 18)
-        c = mixc(hexc("#f0b07a"), hexc("#fbe2c8"), rib * 0.6 + 0.3 * rho)
-        return c
-    polar_sheet(mb, rfn, cf, n_ang=36, n_rad=7, a0=a0, a1=a1, zfn=zfn, full=False)
-    # 耳（付け根の、左右に出た平たい三角）
-    ec = hexc("#e8a874")
-    e = [mb.v(Vector((-0.19, -0.03, 0.02)), ec), mb.v(Vector((0.19, -0.03, 0.02)), ec),
-         mb.v(Vector((0.1, 0.12, 0.03)), ec), mb.v(Vector((-0.1, 0.12, 0.03)), ec)]
-    mb.f(e[0], e[1], e[2], e[3])
-    ob = build(mb, "Coast_Scallop", solidify=0.04)
+    def pt(rho, th):
+        r = 0.64 * rho * (1.0 + 0.035 * rib(th) * rho)
+        z = 0.035 + 0.13 * math.sin(math.pi * min(1.0, 0.16 + 0.84 * rho) ** 0.8) * (0.5 + 0.5 * math.cos(th * 1.2)) + 0.032 * rib(th) * sstep(0.05, 0.4, rho)
+        return Vector((math.sin(th) * r, math.cos(th) * r, z))
+    c0 = mb.v(pt(0.0, 0.0), dark)
+    rows = []
+    for k in range(1, n_rad + 1):
+        rho = k / n_rad
+        ring = 0.35 * sstep(0.6, 1.0, 0.5 + 0.5 * math.sin(rho * 21.0))             # 弓なりの、こい帯
+        rows.append([mb.v(pt(rho, th), mixc(mixc(dark, light, 0.25 + 0.6 * rib(th) + 0.15 * rho), dark, ring))
+                     for th in (lerp(a0, a1, j / n_ang) for j in range(n_ang + 1))])
+    for j in range(n_ang):
+        mb.f(c0, rows[0][j + 1], rows[0][j])
+        for A, B in zip(rows, rows[1:]):
+            mb.f(A[j], A[j + 1], B[j + 1], B[j])
+    # 耳：付け根の線から、扇のふちまで（殻の下に、少し重ねる）
+    for sx in (-1, 1):
+        pts = [Vector((-0.02 * sx, -0.02, 0.09)), Vector((0.15 * sx, -0.02, 0.05)), Vector((0.16 * sx, 0.07, 0.06)), Vector((0.04 * sx, 0.07, 0.1))]
+        ids = [mb.v(p, mixc(ec, dark, 0.4 * (i % 2))) for i, p in enumerate(pts)]
+        mb.f(*(ids if sx > 0 else ids[::-1]))
+    ob = build(mb, "Coast_Scallop", solidify=0.035)
     me = ob.data
-    me.transform(Matrix.Rotation(math.radians(90), 4, "Z") @ Matrix.Translation((-0.3, 0, 0)))
+    me.transform(Matrix.Rotation(math.radians(90), 4, "Z") @ Matrix.Translation((-0.0, -0.3, 0)))
     me.update()
     return ob
 
@@ -500,8 +529,14 @@ def make_sea_glass():
     mb = MB()
 
     def gc(n):
-        return mixc(hexc("#8fd3bd"), hexc("#d6f2e6"), 0.5 + 0.5 * n.z)
-    uv_sphere(mb, Vector((0, 0, 0.1)), 1.0, gc, seg=10, rings=6, scale=Vector((0.32, 0.22, 0.11)))
+        return mixc(hexc("#3f9f86"), hexc("#8ad6bd"), 0.5 + 0.5 * n.z)
+    uv_sphere(mb, Vector((0, 0, 0)), 1.0, gc, seg=22, rings=12)
+    # まるい三角の、ひらたい石のような形（角は、波でまるくなっている）
+    for i, p in enumerate(mb.V):
+        a = math.atan2(p.y, p.x)
+        k = 1.0 + 0.13 * math.cos(3 * a + 0.6) + 0.05 * math.sin(2 * a)
+        flat = math.copysign(abs(p.z) ** 0.7, p.z)
+        mb.V[i] = Vector((p.x * 0.31 * k, p.y * 0.23 * k, 0.1 + flat * 0.105))
     return build(mb, "Coast_SeaGlass")
 
 
@@ -511,7 +546,7 @@ def make_sea_glass():
 def make_burrow():
     """どろの小さな山に、まるい穴（シオマネキの巣穴）"""
     mb = MB()
-    prof = [(0.0, -0.4), (0.22, -0.4), (0.28, 0.05), (0.42, 0.18), (0.7, 0.16), (1.0, 0.04), (1.25, -0.05)]
+    prof = [(0.0, -0.4), (0.22, -0.4), (0.25, -0.12), (0.28, 0.05), (0.34, 0.15), (0.45, 0.19), (0.58, 0.18), (0.76, 0.13), (1.0, 0.04), (1.25, -0.05)]
 
     def cf(t, a, p):
         rr = math.hypot(p.x, p.y)
@@ -526,26 +561,29 @@ def make_burrow():
             rings.append([mb.v(Vector((0, 0, z)), hexc("#16120e"))])
             continue
         ring = []
-        for j in range(18):
-            a = TAU * j / 18
-            rr = r * (1.0 + 0.08 * math.sin(a * 5 + i))
-            p = Vector((math.cos(a) * rr, math.sin(a) * rr, z))
-            ring.append(mb.v(p, cf(i / 6, a, p)))
+        for j in range(26):
+            a = TAU * j / 26
+            wob = 0.02 if r < 0.35 else 0.035
+            rr = r * (1.0 + wob * math.sin(a * 5 + i * 0.6) + wob * 0.6 * math.sin(a * 3 + 1.0))
+            p = Vector((math.cos(a) * rr, math.sin(a) * rr, z + (0.03 * noise.noise(Vector((math.cos(a) * 2, math.sin(a) * 2, r * 3))) if 0.35 < r < 1.1 else 0.0)))
+            ring.append(mb.v(p, cf(i / 9, a, p)))
         rings.append(ring)
     # 穴の底から、穴のかべ（内向き）、ふちから外のすそ（外向き）
     for a, b in zip(rings[:-1], rings[1:]):
         if len(a) == 1:
-            for j in range(18):
-                mb.f(a[0], b[j], b[(j + 1) % 18])
+            for j in range(26):
+                mb.f(a[0], b[j], b[(j + 1) % 26])
         else:
-            for j in range(18):
-                mb.f(a[j], b[j], b[(j + 1) % 18], a[(j + 1) % 18])
+            for j in range(26):
+                mb.f(a[j], b[j], b[(j + 1) % 26], a[(j + 1) % 26])
     # まわりのどろだんご
     rnd = random.Random(13)
-    for k in range(9):
-        a = TAU * k / 9 + rnd.uniform(-0.2, 0.2)
-        r = rnd.uniform(0.75, 1.15)
-        uv_sphere(mb, Vector((math.cos(a) * r, math.sin(a) * r, 0.1)), 0.13, lambda n: mixc(MUD, MUD_DARK, 0.3), seg=7, rings=4)
+    for k in range(14):
+        a = TAU * k / 14 + rnd.uniform(-0.25, 0.25)
+        r = rnd.uniform(0.62, 1.2)
+        q = rnd.uniform(0.07, 0.13)
+        uv_sphere(mb, Vector((math.cos(a) * r, math.sin(a) * r, lerp(0.17, -0.01, (r - 0.6) / 0.65) + q * 0.5)), q,
+                  lambda n: mixc(MUD_DARK, MUD, 0.35 + 0.5 * max(0.0, n.z)), seg=9, rings=6)
     return build(mb, "Coast_Burrow")
 
 

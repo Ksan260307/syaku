@@ -196,6 +196,11 @@ namespace Shakutori
             public float startBlink;                    // このフレームのはじめの光るリズム
             public float startPathS, startLat;           // このフレームのはじめの、行列の道のり・左右のずれ
             public int cellX, cellZ;                   // 格子のます
+            // ---- 首としっぽ（Creatures.Bend.cs） ----
+            public float neckYaw, neckPitch, neckRoll; // 体の回転から首へ移した分（度）
+            public float lookYaw, lookYawV, lookPitch, lookPitchV, lookK;   // しゃくとりむしを目で追う向きと、その強さ
+            public float tailYaw, tailYawV, tailPitch, tailPitchV;          // しっぽ（ばね）
+            public float headLoad;                     // しゃくとりむしが首から先に乗っている（頭を動かさない）
             // ---- もう一度会う（Creatures.Friends.cs） ----
             public float friendNext;                   // つぎにあいさつできる時刻
             public bool sizeSeen;                      // 大きさをはかった
@@ -298,7 +303,7 @@ namespace Shakutori
             {
                 if (!seen.Add(m.sp)) continue;
                 var sp = m.sp;
-                Put(M(sp.body), assets.creature);
+                Put(M(sp.body), BendOf(m) != null ? assets.creatureBody : assets.creature);
                 Put(assets.TryGet(sp.body + "_Ball"), assets.creature);   // 玉の形は、ある種だけ（ないときは何も言わない）
                 if (sp.rig != null)
                 {
@@ -1067,6 +1072,7 @@ namespace Shakutori
                 m.prevCurSpeed = m.curSpeed;
                 m.prevPos = m.pos;
                 UpdateGlance(m, sdt);
+                UpdateBend(m, sdt);
                 UpdateTilt(m, sdt);
                 m.drawPos = far ? ShakuPhysics.Damp(m.drawPos, m.pos, 40f, sdt) : m.pos;
                 if (m.trail != null) RecordTrail(m);
@@ -4057,6 +4063,8 @@ namespace Shakutori
             NightPose(m, f, right, s, ref rot, ref scale3, ref bob);
             XmasPose(m, f, right, s, ref rot, ref scale3, ref bob);
             MotionPose(m, f, right, s, moving, walker, ref rot, ref scale3, ref bob);
+            var rig = BendOf(m);
+            if (rig != null) MoveTurnToNeck(m, rig, f, right, moving, ref rot);   // 見まわす・ついばむ動きは、体ごとではなく、首で（Creatures.Bend.cs）
             Vector3 drawAt = m.drawPos + bob;
             ball = m.bid == "pillbug" && m.curled > 0.35f && m.curlK > 0.5f;   // 体をちぢめてから、くるんと玉になる
             if (ball)
@@ -4802,6 +4810,7 @@ namespace Shakutori
         {
             using var prof = s_CreatureDraw.Auto();   // 処理時間の計測（パフォーマンスの調整用）
             foreach (var l in _draw.Values) l.m.Clear();
+            foreach (var l in _bent.Values) l.Clear();
             // 影の届く距離より遠いいきものは、影の絵に描かない（影は見えないので）
             float shadowReach = InstancedRenderer.ShadowDistance() + InstancedRenderer.ShadowMargin;
             // カメラに映らないいきものは描かない（影の分、少し広めに見る）
@@ -4827,7 +4836,7 @@ namespace Shakutori
                     Add(M("Mogura_Hill"), assets.creature, Matrix4x4.TRS(new Vector3(m.home.x, _area.Height(m.home.x, m.home.z), m.home.z), Quaternion.identity, new Vector3(s, s * bulge, s)));
                 }
                 if (m.dig > 0.97f) continue;   // すっかりもぐっている
-                Add(M(bodyMesh), assets.creature, body);
+                if (ball || !AddBent(m, M(bodyMesh), body, moving)) Add(M(bodyMesh), assets.creature, body);
                 if (m.trail != null && d2 < 70f * 70f) DrawMukade(m, s, moving);
 
                 // 脚（遠くは省く）
@@ -5145,6 +5154,7 @@ namespace Shakutori
                     }
                 }
             }
+            DrawBent();
             int pool = 0;
             foreach (var kv in _draw)
             {

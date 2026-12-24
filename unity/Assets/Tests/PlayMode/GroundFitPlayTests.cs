@@ -94,6 +94,7 @@ namespace Shakutori.Tests
                     }
                 }
                 ResetInput();
+                TestContext.WriteLine($"x={x:F1} いちばん深い所 {worst:0.000} {where}");
                 // 体の太さ（直径 0.1）より深くは、めりこまない（かすめるくらいは、よい）
                 Assert.Less(worst, 0.1f, $"x={x:F1} の坂で、体が岩の中に入った：{where}");
             }

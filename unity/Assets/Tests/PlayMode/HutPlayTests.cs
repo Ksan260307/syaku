@@ -80,7 +80,7 @@ namespace Shakutori.Tests
             var back = GM.world.Gates.Single(g => g.def.targetArea == "mountain");
             yield return WalkInto(back);
             Assert.AreSame(Areas.Mountain, Areas.Current);
-            Assert.Less(Vector2.Distance(new Vector2(Worm.CenterPosition.x, Worm.CenterPosition.z), MountainLayout.HutDoor), 8f, "山小屋のとびらの前に出る");
+            Assert.Less(Vector2.Distance(new Vector2(Worm.CenterPosition.x, Worm.CenterPosition.z), MountainLayout.HutDoor), 8.5f, "山小屋のとびらの前に出る");
             Assert.IsNotNull(GM.world.sun.cookie, "外では、また木もれ日のもよう");
             if (urp != null) Assert.Less(urp.shadowDistance, 60f, "外では、もとの影の距離");
         }

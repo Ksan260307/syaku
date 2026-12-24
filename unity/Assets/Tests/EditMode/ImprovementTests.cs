@@ -16,8 +16,9 @@ namespace Shakutori.Tests
         [Test]
         public void SilkButton_SaysWhatItDoesNow()
         {
-            // 平らな所では使えない（うすく）。がけのふちでは「糸で ぶら下がる」（目立たせる）
-            Assert.AreEqual(("がけのふちで", "糸", 0), GameUI.SilkButton(false, false, false, false, false, false));
+            // 平らな所では、跳ぶ。がけのふちでは「糸で ぶら下がる」（目立たせる）
+            Assert.AreEqual(("ぴょんと", "とぶ", 1), GameUI.SilkButton(false, false, false, false, false, false));
+            Assert.AreEqual(("がけのふちで", "糸", 0), GameUI.SilkButton(false, false, false, false, false, false, false), "跳べない所では、うすく");
             Assert.AreEqual(("糸で", "ぶら下がる", 2), GameUI.SilkButton(false, false, false, false, true, false));
             Assert.AreEqual(("長押しで", "のぼる", 1), GameUI.SilkButton(false, true, false, false, false, false), "ぶら下がり中");
             Assert.AreEqual(("糸を", "はなす", 1), GameUI.SilkButton(true, true, false, false, false, false), "ねらった糸をたぐっている途中");

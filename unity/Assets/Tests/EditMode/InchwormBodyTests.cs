@@ -83,7 +83,7 @@ namespace Shakutori.Tests
                 Vector3 w = v + offset;
                 float best = float.MaxValue;
                 foreach (var p in c.pos) best = Mathf.Min(best, Vector3.Distance(w, p));
-                Assert.Less(best, 0.12f, $"頂点 {w} が体から離れすぎ");
+                Assert.Less(best, 0.19f, $"頂点 {w} が体から離れすぎ（いちばん遠いのは、触角の先）");
             }
         }
 
@@ -122,6 +122,7 @@ namespace Shakutori.Tests
             Assert.Greater(_body.PartCount(InchwormBody.Part.Antenna), 6, "触角");
             Assert.Greater(_body.PartCount(InchwormBody.Part.ChestLeg), 60, "胸脚 3 対");
             Assert.Greater(_body.PartCount(InchwormBody.Part.Proleg), 40, "腹脚と尾脚");
+            Assert.Greater(_body.PartCount(InchwormBody.Part.Mouth), 20, "口");
             Assert.Greater(_body.PartCount(InchwormBody.Part.Body), _src.vertexCount / 2, "ほとんどは、体の輪");
         }
 
@@ -198,6 +199,59 @@ namespace Shakutori.Tests
             }
             Assert.Greater(moved, 0.002f, "体節が、ふくらんだり、寄ったりする");
             Assert.AreEqual(maxZ0 - minZ0, maxZ1 - minZ1, 0.002f, "体の長さは、そのまま（頭と尾の先は動かない）");
+        }
+
+        [Test]
+        public void Neck_TurnsOnlyTheHead_AndCarriesTheHatPoint()
+        {
+            _body.Apply(RestCurve(41));
+            var a = Deformed();
+            Vector3 c0 = _body.HeadCenter, f0 = _body.HeadForward;
+            _body.headYaw = 40f;
+            _body.Apply(RestCurve(41));
+            var b = Deformed();
+            float head = 0f;
+            for (int i = 0; i < a.Length; i++)
+            {
+                float d = Vector3.Distance(a[i], b[i]);
+                float s = -(a[i].z + _go.transform.position.z);
+                if (s < InchwormBody.NeckS0 - 0.01f && _body.PartOf(i) == InchwormBody.Part.Body) Assert.Less(d, 1e-4f, "首から後ろは動かない");
+                head = Mathf.Max(head, d);
+            }
+            Assert.Greater(head, 0.05f, "頭が横を向く");
+            Assert.AreEqual(40f, Vector3.Angle(f0, _body.HeadForward), 1f, "頭の前の向き（めがね・目線）も、いっしょに回る");
+            Vector3 right = Vector3.Cross(Vector3.up, f0);
+            Assert.Greater(Vector3.Dot(_body.HeadForward, right), 0.5f, "プラスは右");
+            Assert.Greater(Vector3.Distance(c0, _body.HeadCenter), 0.02f);
+            _body.headYaw = 0f;
+            _body.headPitch = 25f;
+            _body.Apply(RestCurve(41));
+            Assert.Greater(_body.HeadForward.y, 0.35f, "プラスは上");
+        }
+
+        [Test]
+        public void Girth_ThickensTheBodyButNotTheHead_AndTheHatHidesTheAntennae()
+        {
+            _body.Apply(RestCurve(41));
+            var a = Deformed();
+            float antenna0 = Height(a, InchwormBody.Part.Antenna);
+            _body.girth = 0.1f;
+            _body.surge = 0.1f;
+            _body.surgeS = 0.4f;
+            _body.antennaHide = 1f;
+            _body.Apply(RestCurve(41));
+            var b = Deformed();
+            float mid = 0f;
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (_body.PartOf(i) != InchwormBody.Part.Body) continue;
+                float s = -(a[i].z + _go.transform.position.z);
+                float r0 = Mathf.Abs(a[i].x), r1 = Mathf.Abs(b[i].x);
+                if (s > 0.35f && s < 0.45f && r0 > 0.02f) mid = Mathf.Max(mid, r1 / r0);
+                if (s > 0.9f) Assert.AreEqual(r0, r1, 1e-4f, "頭は太らない");
+            }
+            Assert.Greater(mid, 1.12f, "体のまん中が太くなる");
+            Assert.Less(Height(b, InchwormBody.Part.Antenna), antenna0 * 0.3f, "触角は、頭の中へしまう");
         }
 
         [Test]

@@ -1448,6 +1448,7 @@ MonoBehaviour:
   waterfall: {fileID: 2100000, guid: 6c82c146f9459f949bfc4c209d1a22af, type: 2}
   sea: {fileID: 2100000, guid: 12533f58f7525cc4dbf503f9fa1629c7, type: 2}
   creature: {fileID: 2100000, guid: 2c5ca66a9ba2c0c498313f76aac8ba25, type: 2}
+  creatureBody: {fileID: 2100000, guid: 9a53c97ddafc406db43466b405ea557b, type: 2}
   creatureWing: {fileID: 2100000, guid: d1e537e3dbb188f4e9a54638a7398e9e, type: 2}
   creatureGlow: {fileID: 2100000, guid: 956c42b1a60d6e84daa5718c8579b501, type: 2}
   warmGlow: {fileID: 2100000, guid: f40ff25ea8f90e6439f1d2a6209fc4f0, type: 2}

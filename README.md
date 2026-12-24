@@ -27,7 +27,8 @@ PC・ゲームパッド・**スマホ／iPad** で、ブラウザから遊べま
 | カメラを後ろへ | X / 中ボタン | R スティック押しこみ | 画面の右側をすばやく 2 回タップ |
 | はやく | Shift | RT / B | 「はやく」 |
 | 背伸び（方向キーで上半身の向きを変える） | E（長押し） | Y | 「背伸び」 |
-| 糸でおりる / のぼる | Space（長押しでのぼる） | A | 「糸」 |
+| ぴょんと跳ぶ（平らな所） | Space（長押しでためて、高く） | A | 「ぴょんと とぶ」 |
+| 糸でおりる / のぼる（がけのふち・ぶら下がり中） | Space（長押しでのぼる） | A | 「糸」 |
 | 壁や裏側からはなれて落ちる | Space（落ちる途中でもう一度で糸） | A | 「壁から はなれる」 |
 | 糸をねらって発射・たぐり寄せる | F（長押し）/ 右クリック | LT | 「ねらう」 |
 | 写真モード | F2 | — | メニューの「写真モード」 |
@@ -169,7 +170,7 @@ powershell -ExecutionPolicy Bypass -File tools/run_tests.ps1 -Only PlayMode
 | [MOVEMENT_IMPROVEMENTS.md](MOVEMENT_IMPROVEMENTS.md) | しゃくとりむしといきものの移動の改善 500 |
 | [PHYSICS_IMPROVEMENTS.md](PHYSICS_IMPROVEMENTS.md) | 物理計算の改善 200 |
 | [AREA_IMPROVEMENTS.md](AREA_IMPROVEMENTS.md) | 森・川辺・公園のエリアの改善 300 |
-| [AREA_FIXES.md](AREA_FIXES.md) | 形や物の置き方の違和感の直し 300 |
+| [AREA_FIXES.md](AREA_FIXES.md) | 形や物の置き方の違和感の直し 300 と、物のモデル・見た目の直し |
 | [MOUNTAIN_FIXES.md](MOUNTAIN_FIXES.md) | 山の遊びやすさの直し 100 |
 | [CREATURE_FIXES.md](CREATURE_FIXES.md) | いきものの居場所の見なおし |
 | [CREATURE_MOTIONS.md](CREATURE_MOTIONS.md) | いきものの動きの改善 300（しぐさ・脚・体のゆれ） |

@@ -19,6 +19,7 @@ Shader "Shakutori/ToonLit"
         _SpecularStrength ("Specular Strength", Range(0, 2)) = 0
         _SpecularSize ("Specular Size", Range(0, 0.5)) = 0.05
         [HDR] _EmissionColor ("Emission", Color) = (0,0,0,1)
+        _EmissionTint ("Emission Uses Own Color", Range(0, 1)) = 0
 
         [Header(Outline)]
         _OutlineColor ("Outline Color (multiplies albedo)", Color) = (0.35, 0.27, 0.3, 1)
@@ -30,6 +31,10 @@ Shader "Shakutori/ToonLit"
         _DetailMap ("Detail Noise", 2D) = "gray" {}
         _DetailScale ("Detail Scale", Float) = 0.35
         _DetailStrength ("Detail Strength", Range(0, 1)) = 0.3
+
+        [Header(Wood Grain)]
+        [Toggle(_GRAIN)] _Grain ("Wood Grain (needs grain UVs)", Float) = 0
+        _GrainStrength ("Grain Strength", Range(0, 1)) = 0.6
 
         [Header(Wind and Fade)]
         [Toggle(_WIND)] _Wind ("Wind", Float) = 0
@@ -47,6 +52,11 @@ Shader "Shakutori/ToonLit"
         _Stripes ("Stripes Along Body", Float) = 0
         _StripeDark ("Stripe Darkness", Range(0, 1)) = 0
         _Dots ("Polka Dots", Range(0, 1)) = 0
+
+        [Header(Bend (neck and tail of creatures))]
+        [Toggle(_BEND)] _Bend ("Bend", Float) = 0
+        [HideInInspector] _BendNeckRig ("Neck (y, z, dir / length)", Vector) = (0, -10000, 0, -1)
+        [HideInInspector] _BendTailRig ("Tail (y, z, dir / length)", Vector) = (0, 10000, 0, 1)
     }
 
     SubShader
@@ -66,8 +76,10 @@ Shader "Shakutori/ToonLit"
             #pragma fragment frag
             #pragma shader_feature_local _TERRAIN
             #pragma shader_feature_local _WIND
+            #pragma shader_feature_local_vertex _BEND
             #pragma shader_feature_local _NEAR_FADE
             #pragma shader_feature_local _HUE_SHIFT
+            #pragma shader_feature_local_fragment _GRAIN
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
             #pragma multi_compile_fragment _ _SHADOWS_SOFT
             #pragma multi_compile_fragment _ _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
@@ -104,6 +116,7 @@ Shader "Shakutori/ToonLit"
                 UNITY_SETUP_INSTANCE_ID(v);
                 UNITY_TRANSFER_INSTANCE_ID(v, o);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
+                ShakuBend(v.positionOS.xyz, v.normalOS);
                 float3 posWS = ShakuDeformWS(TransformObjectToWorld(v.positionOS.xyz), v.color.a);
                 o.positionWS = posWS;
                 o.positionCS = TransformWorldToHClip(posWS);
@@ -123,7 +136,7 @@ Shader "Shakutori/ToonLit"
                 float3 V = normalize(_WorldSpaceCameraPos.xyz - i.positionWS);
                 half lit;
                 half3 col = ShakuToonLighting(albedo, i.positionWS, N, V, ShakuGetParams(), lit);
-                col += _EmissionColor.rgb * (albedo * 0.5h + 0.5h);
+                col += _EmissionColor.rgb * lerp(albedo * 0.5h + 0.5h, albedo * (0.55h + 0.75h * saturate(dot(N, V))), _EmissionTint);
                 col = MixFog(col, i.fogFactor);
                 return half4(col, 1.0h);
             }
@@ -143,6 +156,7 @@ Shader "Shakutori/ToonLit"
             #pragma fragment frag
             #pragma shader_feature_local _TERRAIN
             #pragma shader_feature_local _WIND
+            #pragma shader_feature_local_vertex _BEND
             #pragma shader_feature_local _NEAR_FADE
             #pragma shader_feature_local _HUE_SHIFT
             #pragma multi_compile_instancing
@@ -180,6 +194,7 @@ Shader "Shakutori/ToonLit"
                 float3 nOS = v.normalOS;
                 if (_OutlineSmoothNormals > 0.5 && dot(v.smoothNormal, v.smoothNormal) > 0.01)
                     nOS = v.smoothNormal;
+                ShakuBend(v.positionOS.xyz, nOS);
                 float3 posWS = ShakuDeformWS(TransformObjectToWorld(v.positionOS.xyz), v.color.a);
                 float3 nWS = normalize(TransformObjectToWorldNormal(nOS));
                 float dist = distance(posWS, _WorldSpaceCameraPos.xyz);
@@ -221,6 +236,7 @@ Shader "Shakutori/ToonLit"
             #pragma vertex vert
             #pragma fragment frag
             #pragma shader_feature_local _WIND
+            #pragma shader_feature_local_vertex _BEND
             #pragma multi_compile_instancing
             #pragma multi_compile_vertex _ _CASTING_PUNCTUAL_LIGHT_SHADOW
 
@@ -246,6 +262,7 @@ Shader "Shakutori/ToonLit"
             {
                 Varyings o;
                 UNITY_SETUP_INSTANCE_ID(v);
+                ShakuBend(v.positionOS.xyz, v.normalOS);
                 float3 posWS = ShakuDeformWS(TransformObjectToWorld(v.positionOS.xyz), v.color.a);
                 float3 nWS = TransformObjectToWorldNormal(v.normalOS);
                 o.positionCS = ShakuShadowPositionCS(posWS, nWS, _LightDirection, _LightPosition);
@@ -269,6 +286,7 @@ Shader "Shakutori/ToonLit"
             #pragma vertex vert
             #pragma fragment frag
             #pragma shader_feature_local _WIND
+            #pragma shader_feature_local_vertex _BEND
             #pragma shader_feature_local _NEAR_FADE
             #pragma multi_compile_instancing
 
@@ -293,6 +311,8 @@ Shader "Shakutori/ToonLit"
                 Varyings o;
                 UNITY_SETUP_INSTANCE_ID(v);
                 UNITY_TRANSFER_INSTANCE_ID(v, o);
+                float3 unusedNormal = float3(0.0, 1.0, 0.0);
+                ShakuBend(v.positionOS.xyz, unusedNormal);
                 float3 posWS = ShakuDeformWS(TransformObjectToWorld(v.positionOS.xyz), v.color.a);
                 o.positionWS = posWS;
                 o.positionCS = TransformWorldToHClip(posWS);

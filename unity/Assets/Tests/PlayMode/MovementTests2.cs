@@ -141,7 +141,7 @@ namespace Shakutori.Tests
         {
             yield return Seconds(1.5f);
             Place(ForestLayout.Spawn, Vector3.forward);
-            yield return Seconds(1.2f);
+            yield return Seconds(1.6f);   // 足をそろえて、目をさます伸びが終わるまで
             Worm.DebugSetIdleTime(13f);
             bool moved = false;
             float t = 0f;

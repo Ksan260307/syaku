@@ -111,8 +111,10 @@ namespace Shakutori.Tests
                 Assert.Greater(Vector3.Distance(C.Info("spider", spider).pos, Worm.CenterPosition), 0.6f, $"クモが体の下からどいている（{off}）");
                 Vector3 tail = Worm.TailPoint, head = Worm.HeadPoint;
                 yield return Seconds(0.8f);
-                Assert.Less(Vector3.Distance(Worm.TailPoint, tail) + Vector3.Distance(Worm.HeadPoint, head), 0.05f, $"横へよけない（{off}）");
                 Vector3 h = Vector3.ProjectOnPlane(Worm.Heading, Vector3.up).normalized;
+                // （着いたあと、尾を頭の方へまっすぐ引きよせて立つのは、よい）
+                float tailSide = Mathf.Abs(Vector3.Dot(Worm.TailPoint - tail, Vector3.Cross(Vector3.up, h)));
+                Assert.Less(Vector3.Distance(Worm.HeadPoint, head) + tailSide, 0.05f, $"横へよけない（{off}）");
                 Assert.Greater(Vector3.Dot(h, lm.TravelView.Forward), 0.9f, $"景色の方を向いたまま（{off}）");
             }
         }

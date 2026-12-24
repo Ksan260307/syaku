@@ -52,7 +52,7 @@ namespace Shakutori
         float LiftJitter() => 1f + 0.08f * NextJitter() * JitterScale;
 
         /// <summary>
-        /// 後ろへ歩きだすとき：その場で頭をふって後ろを見てから、U ターンする（0.35 秒）。
+        /// 後ろへ歩きだすとき：その場で頭をさっとふって後ろを見てから、U ターンする（0.13 秒）。
         /// まだ見ている間は true（このフレームは動きださない）。
         /// </summary>
         bool TurnBackFirst(float offDeg, Vector3 hf, Vector3 desired)
@@ -64,14 +64,14 @@ namespace Shakutori
             }
             if (_uturnAt < 0f)
             {
-                _uturnAt = Time.time + 0.35f;
+                _uturnAt = Time.time + 0.13f;
                 _uturnSide = Vector3.SignedAngle(hf, OnTailPlane(desired, hf), _tail.normal) >= 0f ? 1f : -1f;
             }
             if (Time.time < _uturnAt)
             {
                 // 頭をさっとふって、後ろを見る
                 _standLookTarget = _uturnSide * 1.2f;
-                _standLook = Mathf.MoveTowards(_standLook, _standLookTarget, Time.deltaTime * 5f);
+                _standLook = Mathf.MoveTowards(_standLook, _standLookTarget, Time.deltaTime * 11f);
                 _lastLookInput = Time.time;
                 return true;
             }
@@ -79,7 +79,118 @@ namespace Shakutori
             return false;
         }
 
-        /// <summary>伸びている途中で手をはなした（0.1 秒より長く）：残りの距離を短くして、ゆっくり縮めて止まる。</summary>
+        // ---- 一歩の速さの変え方：続けて歩いているときは、足をつく・上げる瞬間にも速さを残して、体が止まらずに流れるように進む ----
+        float _easeIn, _easeOut;
+        bool _gathering, _gathered;      // 尾をそろえる（止まったあと）
+        Vector3 _reachGo;
+
+        /// <summary>一歩の始まり：つづけて歩いているなら、はじめから速く。</summary>
+        void BeginStepEase()
+        {
+            _easeIn = _stepStreak > 0 || State == Mode.Pull ? 0.9f : 0.75f;
+            _easeOut = _moveMag > 0.12f ? 0.85f : 0f;
+        }
+
+        void UpdateStepEase(float dt, bool going) => _easeOut = Mathf.MoveTowards(_easeOut, going ? 0.85f : 0f, dt * 6f);
+
+        /// <summary>0〜1 の進みぐあい（始めと終わりの速さが _easeIn・_easeOut の、3 次の曲線。0 と 1 では、ぴったり 0 と 1）。</summary>
+        float StepEase(float t)
+        {
+            t = Mathf.Clamp01(t);
+            float t2 = t * t, t3 = t2 * t;
+            return _easeIn * (t3 - 2f * t2 + t) + (3f * t2 - 2f * t3) + _easeOut * (t3 - t2);
+        }
+
+        /// <summary>歩きだしに、頭から前へ出られるか（平らで、先に足場がある所だけ。せまい所や角では、いままでどおり尾から）。</summary>
+        bool HeadFirst(Vector3 desired, Vector3 hf)
+        {
+            if (!FlatFooting || _tail.platform != _head.platform) return false;
+            Vector3 dir = OnTailPlane(desired, hf);
+            if (dir.sqrMagnitude < 1e-4f) return false;
+            dir.Normalize();
+            return SurfaceProbe.Walk(_tail, dir, extendRatio * L, out var t, out _)
+                   && Vector3.Dot(t.normal, _tail.normal) > 0.85f && Vector3.Dot(t.point - _head.point, dir) > 0.15f * L;
+        }
+
+        /// <summary>のびきって止まっているとき、尾を引きよせて、いつもの立ち方にもどる（一度だけ）。</summary>
+        bool GatherFeet()
+        {
+            if (_gathered || _standRequested || _idleTime < 0.08f || _idleTime > 3f || _pending != PendingFall.None || IsPeeking || IsAiming || IsWallResting) return false;
+            if (!FlatFooting || _tail.platform != _head.platform || _rear > 0.7f) return false;
+            float d = Vector3.Distance(_tail.point, _head.point);
+            if (d < 0.86f * L) return false;
+            _gathered = true;
+            Vector3 hf = BodyDir(_head.point - _tail.point, _head.normal, Heading);
+            if (!SurfaceProbe.Walk(_head, -hf, restRatio * L, out var t, out _) || Vector3.Dot(t.normal, _tail.normal) < 0.9f
+                || Vector3.Dot(t.point - _tail.point, hf) < 0.06f * L) return false;
+            BeginGather(t, 0.75f);
+            return true;
+        }
+
+        void BeginGather(SurfacePoint t, float time)
+        {
+            _from = _tail;
+            _to = t;
+            _t = 0f;
+            _pullEased = true;
+            _gathering = true;
+            _easeIn = 0.3f;
+            _easeOut = 0f;
+            _dur = pullTime * time;
+            _pullLift = 0.03f * L;
+            _tailDrop = 0f;
+            _turnSign = 0f;
+            _holdKind = 0;
+            State = Mode.Pull;
+        }
+
+        /// <summary>引き寄せている途中で手をはなした：頭のすぐそばまでは寄せずに、立ち方の長さで尾をついて止まる。</summary>
+        bool StopPullShort()
+        {
+            if (!FlatFooting || _holdKind != 0 || Time.time - _tapAt < 0.6f) return false;
+            Vector3 hf = BodyDir(_head.point - _tail.point, _head.normal, Heading);
+            float d = Vector3.Distance(_tail.point, _head.point);
+            float keep = Mathf.Clamp(d - 0.12f * L, 0.56f * L, restRatio * L);
+            if (d < 0.6f * L || !SurfaceProbe.Walk(_head, -hf, keep, out var t, out _) || Vector3.Dot(t.normal, _head.normal) < 0.9f) return false;
+            BeginGather(t, 0.7f);
+            _pullLift = Mathf.Max(0.02f * L, Vector3.Dot(_from.point - t.point, t.normal));
+            return true;
+        }
+
+        /// <summary>
+        /// 伸びている途中でスティックの向きを変えたら、頭を下ろす所も、その向きへ動かす（次の一歩まで待たせない）。
+        /// 平らな所で、頭がまだ下りはじめていないあいだだけ。1 秒に 320 度まで。
+        /// </summary>
+        void SteerReach(float dt, Vector3 desired, bool wantsMove)
+        {
+            if (!wantsMove || _settling || _brakeShort || _braking || _t > 0.6f || _convexAhead || _concaveAhead || _flipAhead || _stepDown > 0f) return;
+            if (!FlatFooting || _tail.platform != null || _to.platform != null || _reachDesired.sqrMagnitude < 0.01f) return;
+            // スティックが、この一歩を始めたときから動いていなければ、そのまま（しずくへ頭を向ける助けを、じゃましない）
+            if (Vector3.Angle(desired, _reachDesired) < 9f) return;
+            Vector3 n = _tail.normal;
+            Vector3 want = OnTailPlane(desired, _reachGo);
+            float off = Vector3.SignedAngle(_reachGo, want, n);
+            if (Mathf.Abs(off) < 2f || Mathf.Abs(off) > 140f) return;
+            float step = Mathf.Clamp(off, -320f * dt, 320f * dt);
+            Vector3 go = Quaternion.AngleAxis(step, n) * _reachGo;
+            Vector3 body0 = ShakuMath.ProjectOnPlaneSafe(_from.point - _tail.point, n, _reachGo);
+            if (Vector3.Angle(body0, go) > maxTurnDegrees + 15f) return;
+            float dist = Mathf.Min(LastReachDistance, L * Mathf.Lerp(1f, 0.82f, Vector3.Angle(body0, go) / maxTurnDegrees));
+            if (!SurfaceProbe.Walk(_tail, go, dist, out var t, out _) || t.platform != null) return;
+            if (Vector3.Dot(t.normal, _to.normal) < 0.93f || Mathf.Abs(Vector3.Dot(t.point - _to.point, n)) > 0.12f * L) return;
+            if (Vector3.Distance(t.point, _to.point) > 0.3f * L) return;
+            _to = t;
+            _reachGo = go;
+            _arcBlend = Mathf.MoveTowards(_arcBlend, 1f, dt * 5f);
+            _turnSign = Mathf.Clamp(Vector3.SignedAngle(body0, go, n) / 70f, -1f, 1f);
+            _steers++;
+        }
+
+        int _steers;
+        /// <summary>伸びている途中で、向きを変えたフレームの数（テスト用）。</summary>
+        public int SteerCount => _steers;
+
+        /// <summary>伸びている途中で手をはなした（0.05 秒より長く）：残りの距離を短くして、ゆっくり縮めて止まる。</summary>
         void BrakeReach(bool wantsMove)
         {
             if (wantsMove)
@@ -88,7 +199,7 @@ namespace Shakutori
                 return;
             }
             if (_releasedAt < 0f) _releasedAt = Time.time;
-            if (Time.time - _releasedAt < 0.1f) return;
+            if (Time.time - _releasedAt < 0.05f) return;
             // ふちで糸を出せるときは、短くしない（手をはなして糸を出そうとしている）
             if (_brakeShort || _settling || _braking || _t > 0.5f || CanDropSilk) return;
             _brakeShort = true;

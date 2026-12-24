@@ -37,8 +37,10 @@ namespace Shakutori.Tests
             public float orbit;      // 場面のあいだに回る角度（度）
             public float pitch, distance;
             public bool walk;        // しゃくとりむしが歩く
-            public Shot(int landmark, float orbit = 18f, float pitch = 10f, float distance = 4.6f, bool walk = true)
+            public float turn;       // 回る範囲のまん中を、正面からずらす角度（度。すぐ横の物が、カメラとのあいだに入るとき）
+            public Shot(int landmark, float orbit = 18f, float pitch = 10f, float distance = 4.6f, bool walk = true, float turn = 0f)
             {
+                this.turn = turn;
                 this.landmark = landmark;
                 this.orbit = orbit;
                 this.pitch = pitch;
@@ -57,7 +59,7 @@ namespace Shakutori.Tests
             ["coast"] = new[] { new Shot(54, 18f, 9f, 5f), new Shot(53, -18f, 10f, 4.6f), new Shot(57, 16f, 8f, 5.2f) },
             ["shrine"] = new[] { new Shot(62, -18f, 12f, 5f), new Shot(68, 18f, 11f, 5f), new Shot(67, 18f, 9f, 4.6f) },
             ["night"] = new[] { new Shot(71, -18f, 10f, 5f), new Shot(75, 18f, 11f, 4.8f), new Shot(74, -16f, 12f, 5f) },
-            ["xmas"] = new[] { new Shot(80, 14f, 5f, 8f), new Shot(83, -16f, 3f, 8f), new Shot(86, 16f, 8f, 6f) },
+            ["xmas"] = new[] { new Shot(80, 14f, 5f, 8f), new Shot(83, 14f, 5f, 6.5f, walk: false, turn: 17f), new Shot(86, 16f, 8f, 6f) },
         };
 
         static string Root => Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
@@ -124,7 +126,7 @@ namespace Shakutori.Tests
                 var lm = area.Landmarks.First(l => l.id == shot.landmark);
                 Vector3 p = GM.world.ArrivalPoint(lm, out var fwd);
                 Worm.Spawn(p, fwd);
-                float yaw0 = Mathf.Atan2(fwd.x, fwd.z) * Mathf.Rad2Deg - shot.orbit * 0.5f;
+                float yaw0 = Mathf.Atan2(fwd.x, fwd.z) * Mathf.Rad2Deg + shot.turn - shot.orbit * 0.5f;
                 Cam.ShowView(yaw0, shot.pitch, shot.distance);
                 Cam.SnapToTarget();
                 // 着いてすぐの、体がおちつくまで待つ（写さない）

@@ -23,7 +23,7 @@ from mathutils import Vector, noise
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_forest_kit as kit  # noqa: E402
 from build_forest_kit import (MB, TAU, bark_color, build, hexc, lathe, lerp, mixc, polar_sheet, scalec, sstep,  # noqa: E402
-                              ribbon, trunk_mesh, tube, uv_sphere)
+                              ribbon, trunk_mesh, tube, uv_sphere, wood_grain)
 
 
 def parse_args():
@@ -242,11 +242,11 @@ def torii(mb, half, pr, ph, nuki_y, nuki_ext, shimaki_y, kasagi_half, kasagi_y, 
     """明神鳥居：2 本の柱（根もとは黒）・貫・島木・反りのある黒い笠木・額束と額・柱の下の亀腹"""
     for sx in (-1, 1):
         x = half * sx
-        ucyl(mb, (x, 0.0, 0.0), pr, ph, SHU, seg=18)
-        ucyl(mb, (x, -0.2, 0.0), pr * 1.1, ph * 0.08 + 0.2, LACQ, seg=18)                    # 根巻き
+        ucyl(mb, (x, 0.0, 0.0), pr, ph, SHU, seg=26)
+        ucyl(mb, (x, -0.2, 0.0), pr * 1.1, ph * 0.08 + 0.2, LACQ, seg=26)                    # 根巻き
         # 亀腹（柱の下の、しっくいのまるい台）。坂に立っても低い方が浮かないよう、下は地面の中までのばす
         ulathe(mb, (x, -0.3, 0.0), [(0.0, -BURY), (base_r, -BURY), (base_r, 0.0), (base_r * 0.92, base_r * 0.25), (base_r * 0.7, base_r * 0.45),
-                                    (pr * 1.15, base_r * 0.52), (0.0, base_r * 0.52)], 20, PLASTER)
+                                    (pr * 1.15, base_r * 0.52), (0.0, base_r * 0.52)], 28, PLASTER)
     sh = by_normal(SHU, SHU, SHU_DARK)
     beam(mb, (-half - nuki_ext, nuki_y, 0.0), (half + nuki_ext, nuki_y, 0.0), pr * 0.95, pr * 1.4, sh)       # 貫
     beam(mb, (-kasagi_half + 1.0, shimaki_y, 0.0), (kasagi_half - 1.0, shimaki_y, 0.0), pr * 1.5, pr * 1.15, sh)  # 島木
@@ -270,14 +270,14 @@ def make_torii():
     mb = MB()
     torii(mb, half=11.0, pr=1.7, ph=36.0, nuki_y=26.0, nuki_ext=4.2, shimaki_y=33.2, kasagi_half=21.0, kasagi_y=35.4,
           rise=1.6, kw=3.6, kh=2.3, base_r=3.0)
-    return build(mb, "Shrine_Torii", smooth=False)
+    return build(mb, "Shrine_Torii", smooth=True, sharp_deg=35)
 
 
 def make_torii_small():
     mb = MB()
     torii(mb, half=4.6, pr=0.85, ph=20.0, nuki_y=14.0, nuki_ext=1.6, shimaki_y=18.8, kasagi_half=7.8, kasagi_y=19.9,
           rise=0.7, kw=1.9, kh=1.2, base_r=1.4, plaque=False)
-    return build(mb, "Shrine_ToriiSmall", smooth=False)
+    return build(mb, "Shrine_ToriiSmall", smooth=True, sharp_deg=35)
 
 
 # ---------------------------------------------------------------------------
@@ -581,7 +581,7 @@ def make_saisen():
     ubox(mb, (0, 4.0, 2.25), (9.0, 1.0, 0.25), HINOKI_DARK)
     ubox(mb, (0, 4.0, -2.25), (9.0, 1.0, 0.25), HINOKI_DARK)
     ubox(mb, (0, 2.0, 2.35), (2.6, 1.4, 0.12), GOLD)                                # 前の金の紋
-    return build(mb, "Shrine_Saisen", smooth=False)
+    return build(wood_grain(mb), "Shrine_Saisen", smooth=False)
 
 
 # ---------------------------------------------------------------------------
@@ -734,7 +734,7 @@ def make_hall():
     usphere(mb, (bx, 7.2, bz + 0.1), 0.65, hexc("#d23a2a"), scale=(1, 1.4, 1), seg=10, rings=6)
     # 正面のしめ縄
     shimenawa(mb, (-9.0, wall_top - 0.4, 7.9), (9.0, wall_top - 0.4, 7.9), 1.3, 0.75, n_shide=4)
-    return build(mb, "Shrine_Hall", smooth=False)
+    return build(wood_grain(mb), "Shrine_Hall", smooth=False)
 
 
 # ---------------------------------------------------------------------------
@@ -785,7 +785,7 @@ def make_chozuya():
         a, b = Vector((x, BASIN_RIM + 0.55, -2.15)), Vector((x + 0.15 * (k - 1), BASIN_RIM + 0.35, 2.9))
         e = (b - a).normalized()
         utube(mb, [tuple(a - e * 0.05), tuple(a), tuple(b), tuple(b + e * 0.05)], [0.0, 0.13, 0.11, 0.0], 6, HINOKI_DARK)   # 柄の両はしはとじる
-    return build(mb, "Shrine_Chozuya", smooth=False)
+    return build(wood_grain(mb), "Shrine_Chozuya", smooth=False)
 
 
 # ---------------------------------------------------------------------------
@@ -889,7 +889,7 @@ def make_ema():
                 prism(mb, poly, (0, 0, 0.14 * sz), HINOKI)
                 ubox(mb, (x, yy - 0.65, z + 0.16 * sz), (0.95, 0.5, 0.04), rnd.choice(EMA_COLORS))
             x += rnd.uniform(1.6, 1.9)
-    return build(mb, "Shrine_Ema", smooth=False)
+    return build(wood_grain(mb), "Shrine_Ema", smooth=False)
 
 
 def make_omikuji():
@@ -906,7 +906,7 @@ def make_omikuji():
             yy = y - 0.35 * math.sin(math.pi * t)
             ubox(mb, (x, yy, rnd.uniform(-0.05, 0.05)), (0.42, 0.34, 0.3), PAPER)
             ubox(mb, (x + rnd.uniform(-0.1, 0.1), yy - 0.5, 0.0), (0.22, 0.7, 0.06), PAPER)
-    return build(mb, "Shrine_Omikuji", smooth=False)
+    return build(wood_grain(mb), "Shrine_Omikuji", smooth=False)
 
 
 # ---------------------------------------------------------------------------
@@ -934,7 +934,7 @@ def make_hokora():
         for ex in (-1, 1):
             utube(mb, [(x + 0.18 * ex, 5.25, 2.7), (x + 0.24 * ex, 5.75, 2.65)], [0.13, 0.0], 6, FOX_STONE)
         usphere(mb, (x, 4.3, 2.75), 0.35, BIB, scale=(1.0, 0.8, 0.4), seg=8, rings=5)
-    return build(mb, "Shrine_Hokora", smooth=False)
+    return build(wood_grain(mb), "Shrine_Hokora", smooth=False)
 
 
 # ---------------------------------------------------------------------------
@@ -985,7 +985,7 @@ def make_fence():
     mb = MB()
     for k in range(5):
         x = -5.0 + k * 2.5
-        beam(mb, (x, -4.0, 0.0), (x, 5.6, 0.0), 0.6, 0.6, SHU, up=(0, 0, 1))   # 柱の根もとは、基壇のふちの坂の中までうめる
+        beam(mb, (x, -0.7, 0.0), (x, 5.6, 0.0), 0.6, 0.6, SHU, up=(0, 0, 1))   # 柱の根もとは、基壇の土の中へ
         ulathe(mb, (x, 5.6, 0.0), [(0.0, 0.0), (0.45, 0.0), (0.35, 0.35), (0.0, 0.55)], 4, SHU_DARK, phase=math.pi / 4)
     beam(mb, (-5.3, 4.9, 0.0), (5.3, 4.9, 0.0), 0.7, 0.5, SHU)
     beam(mb, (-5.3, 2.0, 0.0), (5.3, 2.0, 0.0), 0.5, 0.4, SHU)

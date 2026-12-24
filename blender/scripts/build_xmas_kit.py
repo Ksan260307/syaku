@@ -22,7 +22,7 @@ from mathutils import Matrix, Vector, noise
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_forest_kit as kit  # noqa: E402
-from build_forest_kit import MB, build, connect_rings, hexc, lathe, lerp, mixc, polar_sheet, ribbon, scalec, sstep, uv_sphere  # noqa: E402
+from build_forest_kit import MB, TAU, build, connect_rings, hexc, lathe, lerp, mixc, polar_sheet, ribbon, scalec, sstep, uv_sphere  # noqa: E402
 from build_shrine_kit import UV, beam, prism, ubox, ucyl, ulathe, usphere, utube  # noqa: E402
 
 
@@ -223,20 +223,8 @@ def make_xmas_tree(look=True):
             torus(mb, (0, rim_z + 0.45, 0), (0, 1, 0), rim_r - 0.55, 0.38,
                   lambda p, d, u: mixc(GOLD, GOLD_LIGHT, 0.5 + 0.5 * math.sin(u * 300.0)), nu=48, nv=8)
         else:
-            # 見た目：すそは、枝の先が何重にもかさなる（大きなぎざぎざに、小さなぎざぎざ）。葉のすじと、枝先の明るい色
-            def rfn2(t, a, k=k):
-                jag = 0.09 if 0.25 < t < 0.6 else 0.025
-                big = 0.5 + 0.5 * math.cos(a * (11 - k))
-                small = 0.5 + 0.5 * math.cos(a * (33 - 3 * k) + 0.7)
-                return 1.0 + jag * (0.65 * big + 0.35 * small)
-
-            def col2(t, a, p, k=k):
-                c = col(t, a, p)
-                if t >= 0.3:
-                    c = needle_tint(c, a, t, k)
-                    c = mixc(c, FIR_LIGHT, 0.35 * sstep(0.7, 1.0, 0.5 + 0.5 * math.cos(a * (11 - k))) * sstep(0.25, 0.45, t))
-                return c
-            lathe(mb, finer(prof, 3), 110, col2, center=UV((0, 0, 0)), rfn=rfn2)
+            # 見た目：すそは、枝が何本もはり出す。枝先に、雪が少し
+            bough_tier(mb, z0, rim_r, z1, top_r, 13 - k, k == 6, 70 + k, (1, 1, 0, 0, 0, 0), jag=0.09, droop=0.25, rim_z=rim_z - z0)
             # 金のモール：すそのふちに、ゆるく弧をえがいて、たれさがる（つなぎ目は、すその中）
             m = 8 - k // 2
             for i in range(m):
@@ -273,7 +261,7 @@ def make_xmas_tree_lights():
             a = (i + 0.5) / n * math.tau + k * 0.21
             c = Vector((math.cos(a) * (rim_r - 0.15), rim_z + 0.85, math.sin(a) * (rim_r - 0.15)))
             col = BULBS[(i * 3 + k) % len(BULBS)]
-            usphere(mb, c, 0.36, lambda nn, col=col: mixc(col, WARM_WHITE, 0.35 * sstep(0.2, 0.9, bn(nn).y)), seg=8, rings=5)
+            usphere(mb, c, 0.36, lambda nn, col=col: mixc(col, WARM_WHITE, 0.35 * sstep(0.2, 0.9, bn(nn).y)), seg=12, rings=7)
     return build(mb, "Xmas_TreeLights")
 
 
@@ -309,6 +297,97 @@ PRESENTS = {
 }
 
 
+def cut_box(mb, c, s, cuts, colfn):
+    """Unity の座標の直方体（まん中 c・大きさ s）を、平面 cuts = [(法線, 高さ), ...] で切り分けて、色を塗り分ける（colfn(面のまん中, 面の法線)）。
+    もようのふちは、まっすぐな線になる。面の点は、となりと同じ番号（とじた箱）"""
+    c, h = Vector(c), Vector(s) / 2
+    polys = []
+    for ax in range(3):
+        for sg in (-1, 1):
+            u, v = [Vector([1.0 if i == k else 0.0 for i in range(3)]) for k in ((ax + 1) % 3, (ax + 2) % 3)]
+            n = Vector([float(sg) if i == ax else 0.0 for i in range(3)])
+            q = [c + n * h[ax] + u * (h[(ax + 1) % 3] * a) + v * (h[(ax + 2) % 3] * b) for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+            polys.append((q if sg > 0 else q[::-1], n))
+    for cn, cd in cuts:
+        cn = Vector(cn)
+        out = []
+        for q, n in polys:
+            dist = [p.dot(cn) - cd for p in q]
+            if min(dist) > -1e-6 or max(dist) < 1e-6:
+                out.append((q, n))
+                continue
+            a, b = [], []
+            for i, p in enumerate(q):
+                d0, d1, p1 = dist[i], dist[(i + 1) % len(q)], q[(i + 1) % len(q)]
+                if d0 >= -1e-6:
+                    a.append(p)
+                if d0 <= 1e-6:
+                    b.append(p)
+                if d0 * d1 < 0 and abs(d0) > 1e-6 and abs(d1) > 1e-6:
+                    m = p.lerp(p1, d0 / (d0 - d1))
+                    a.append(m)
+                    b.append(m)
+            out += [(x, n) for x in (a, b) if len(x) >= 3]
+        polys = out
+    index = {}
+
+    def vid(p, col):
+        key = (round(p.x, 4), round(p.y, 4), round(p.z, 4))
+        if key not in index:
+            index[key] = mb.v(UV(p), col)
+        return index[key]
+    # Unity → Blender は鏡うつしでないので、まわる向きは同じ（面の法線でたしかめる）
+    for q, n in polys:
+        col = colfn(sum(q, Vector()) / len(q), n)
+        ids = [vid(p, col) for p in q]
+        if (mb.V[ids[1]] - mb.V[ids[0]]).cross(mb.V[ids[2]] - mb.V[ids[1]]).dot(UV(n) - UV(Vector())) < 0:
+            ids.reverse()
+        mb.fc(ids, col)
+
+
+def dot_box(mb, c, s, cells, colfn, dot, r=0.3):
+    """水玉の箱：面を cells = (x, y, z の分け数) のます目に分け、1 つおきに、まるい玉を切りぬいて塗る（とじた箱のまま）"""
+    c, h = Vector(c), Vector(s) / 2
+    index = {}
+
+    def vid(p, col):
+        key = (round(p.x, 4), round(p.y, 4), round(p.z, 4))
+        if key not in index:
+            index[key] = mb.v(UV(p), col)
+        return index[key]
+
+    def face(ps, n, col):
+        ids = [vid(p, col) for p in ps]
+        if (mb.V[ids[1]] - mb.V[ids[0]]).cross(mb.V[ids[2]] - mb.V[ids[1]]).dot(UV(n) - UV(Vector())) < 0:
+            ids.reverse()
+        mb.fc(ids, col)
+    for ax in range(3):
+        ku, kv = (ax + 1) % 3, (ax + 2) % 3
+        u, v = [Vector([1.0 if i == k else 0.0 for i in range(3)]) for k in (ku, kv)]
+        nu, nv = cells[ku], cells[kv]
+        du, dv = 2 * h[ku] / nu, 2 * h[kv] / nv
+        for sg in (-1, 1):
+            n = Vector([float(sg) if i == ax else 0.0 for i in range(3)])
+            o = c + n * h[ax] - u * h[ku] - v * h[kv]
+            col = colfn(n)
+            for i in range(nu):
+                for j in range(nv):
+                    corner = [o + u * (du * (i + a)) + v * (dv * (j + b)) for a, b in ((0, 0), (1, 0), (1, 1), (0, 1))]
+                    if (i + j) % 2 or n.y < -0.5:
+                        face(corner, n, col)
+                        continue
+                    mid = o + u * (du * (i + 0.5)) + v * (dv * (j + 0.5))
+                    rr = r * min(du, dv)
+                    ring = [mid + u * (math.cos(a) * rr) + v * (math.sin(a) * rr) for a in (TAU * k / 16 for k in range(16))]
+                    face(ring, n, dot)
+                    for q in range(4):                      # かど q は 45 度の向き + 90 度 × q
+                        cc = corner[(q + 2) % 4]
+                        base = 2 + 4 * q
+                        for k in range(-2, 2):
+                            face([cc, ring[(base + k + 1) % 16], ring[(base + k) % 16]], n, col)
+                        face([cc, corner[(q + 3) % 4], ring[(base + 2) % 16]], n, col)
+
+
 def make_present(key):
     """プレゼントの箱：リボンが十字にかかり、上にちょう結び。上の面は、ちょう結びのまわりを歩ける"""
     d = PRESENTS[key]
@@ -316,38 +395,45 @@ def make_present(key):
     mb = MB()
     rib_w = 1.4 if key != "B" else 1.2
 
-    def box_col(p, n):
-        c = mixc(d["box2"], d["box"], 0.6 + 0.4 * max(0.0, n.y))
-        u = p.x + p.z if abs(n.y) < 0.5 else p.x
-        v = p.y if abs(n.y) < 0.5 else p.z
-        if key == "B":
-            # 白い水玉（ならびを、1 列ずつずらす）
-            fx, fy = u * 0.32, v * 0.32
-            fx += 0.5 if int(math.floor(fy)) % 2 else 0.0
-            dist = math.hypot(fx - math.floor(fx) - 0.5, fy - math.floor(fy) - 0.5)
-            c = mixc(c, d["dots"], sstep(0.3, 0.16, dist))
-        elif key == "C":
-            # ななめの、金のしま
-            s = (u + v) * 0.35
-            c = mixc(c, d["dots"], 0.9 * sstep(0.34, 0.42, abs(s - math.floor(s) - 0.5)))
-        else:
-            # こい赤の、ひし形のもよう
-            s1, s2 = (u + v) * 0.3, (u - v) * 0.3
-            line = min(abs(s1 - round(s1)), abs(s2 - round(s2)))
-            c = mixc(c, d["box2"], 0.6 * sstep(0.06, 0.02, line))
-        return c
-    gbox(mb, (0, h / 2, 0), (w, h, dd), box_col, n=34)
+    def face_col(n):
+        return mixc(d["box2"], d["box"], 0.6 + 0.4 * max(0.0, n.y))
+    mid = Vector((0, h / 2, 0))
+    if key == "B":
+        dot_box(mb, mid, (w, h, dd), (4, 6, 4), face_col, d["dots"])            # 白い水玉
+    elif key == "C":
+        # ななめの、金のしま（面をまたいで、つながる）
+        per, wide = 2.9, 0.75
+        cuts = [((1, 1, 1), k * per + e) for k in range(-6, 9) for e in (0.0, wide)]
+        cut_box(mb, mid, (w, h, dd), cuts, lambda p, n: d["dots"] if (p.x + p.y + p.z) % per < wide else face_col(n))
+    else:
+        # こい赤の、ひし形の線
+        per, wide = 3.3, 0.22
+        cuts = [(nn, k * per + e) for nn in ((1, 1, 1), (1, -1, 1)) for k in range(-6, 8) for e in (-wide / 2, wide / 2)]
+
+        def dia(p, n):
+            on = any(abs((q + per / 2) % per - per / 2) < wide / 2 for q in (p.x + p.y + p.z, p.x - p.y + p.z))
+            return mixc(face_col(n), d["box2"], 0.75) if on else face_col(n)
+        cut_box(mb, mid, (w, h, dd), cuts, dia)
     rc = lambda p, n: mixc(scalec(d["ribbon"], 0.8), d["ribbon"], 0.6 + 0.4 * max(0.0, n.y))
     gbox(mb, (0, h / 2, 0), (w + 0.14, h + 0.12, rib_w), rc, n=4)
     gbox(mb, (0, h / 2, 0), (rib_w, h + 0.12, dd + 0.14), rc, n=4)
     # ちょう結び：まん中の結び目と、2 つの輪（両はしは結び目の中）と、たれ
     knot = Vector((0, h + 0.45, 0))
-    usphere(mb, knot, 0.75, lambda n: d["ribbon"], scale=(1.0, 0.7, 1.0), seg=12, rings=8)
+    rib = d["ribbon"]
     for sx in (-1, 1):
-        loop = [knot, knot + Vector((1.3 * sx, 1.0, 0.25)), knot + Vector((2.6 * sx, 0.8, 0.0)), knot + Vector((1.8 * sx, 0.15, -0.2)),
-                knot + Vector((0.2 * sx, 0.0, 0.0))]
-        utube(mb, loop, [0.0, 0.42, 0.48, 0.42, 0.0], 10, lambda t, a, p, dd_: mixc(d["ribbon"], WHITE, 0.15 * math.sin(t * math.pi)))
-        beam(mb, knot + Vector((0.2 * sx, -0.3, 0.2)), Vector((1.9 * sx, h + 0.08, 1.8)), 0.9, 0.12, lambda n: d["ribbon"])
+        # 輪：平たい帯が、結び目から出て、ふくらんで、もどる
+        loop = [knot + Vector((0.25 * sx, 0.05, 0.0)), knot + Vector((1.2 * sx, 0.85, 0.12)), knot + Vector((2.45 * sx, 1.05, 0.05)), knot + Vector((2.9 * sx, 0.45, 0.0)),
+                knot + Vector((2.1 * sx, 0.0, -0.05)), knot + Vector((0.9 * sx, -0.1, 0.0)), knot + Vector((0.25 * sx, -0.05, 0.0))]
+        q, _ = kit.round_curve(loop, 4, corner_deg=179.0)
+        m = len(q)
+        wid = [lerp(0.38, 1.05, math.sin(math.pi * i / (m - 1)) ** 0.7) for i in range(m)]
+        utube(mb, q, [0.0] + wid[1:-1] + [0.0], 10,
+              lambda t, a, p, dd_: mixc(scalec(rib, 0.72), mixc(rib, WHITE, 0.18), sstep(0.05, 0.45, abs(t - 0.52))), oval=(0.12, 1.0))
+        # たれ：上の面に、ふんわりのって、先は、ななめに切ってある
+        tail = [knot + Vector((0.1 * sx, -0.1, 0.1)), Vector((0.9 * sx, h + 0.3, 0.9)), Vector((1.7 * sx, h + 0.14, 1.75)), Vector((2.4 * sx, h + 0.16, 2.2))]
+        q, _ = kit.round_curve(tail, 4, corner_deg=179.0)
+        utube(mb, q, [0.0] + [0.46] * (len(q) - 2) + [0.0], 8, lambda t, a, p, dd_: mixc(rib, scalec(rib, 0.8), 0.6 * sstep(0.35, 0.0, t)), oval=(0.13, 1.0))
+    usphere(mb, knot, 0.62, lambda n: mixc(rib, WHITE, 0.12 * max(0.0, bn(n).y)), scale=(0.85, 0.8, 0.95), seg=14, rings=10)
     return build(mb, f"Xmas_Present_{key}", sharp_deg=40)   # 箱の角は、かどのまま（かべが、ひさしに見えない）
 
 
@@ -589,7 +675,7 @@ def make_cottage(look=True):
     # えんとつ（屋根の上。雪のぼうし）
     gbox(mb, (hw - 14.0, ridge_y - 2.0, -4.0), (6.0, 16.0, 6.0), lambda p, n: mixc(hexc("#9a4a3a"), hexc("#b8604a"), 0.5 + 0.5 * math.sin(p.y * 1.6)), n=6)
     usphere(mb, Vector((hw - 14.0, ridge_y + 6.2, -4.0)), 1.0, lambda n: snow_col(bn(n)), scale=(3.6, 1.0, 3.6), seg=14, rings=8)
-    return build(mb, "Xmas_Cottage" + ("" if look else "_Col"), sharp_deg=50)
+    return build(kit.wood_grain(mb) if look else mb, "Xmas_Cottage" + ("" if look else "_Col"), sharp_deg=50)
 
 
 def snow_sheet(mb, e, r, up, length, thick, seed=0):
@@ -669,7 +755,7 @@ def make_mailbox():
     ubox(mb, (4.75, 17.2, 1.0), (0.3, 3.6, 0.4), lambda n: IRON)                    # 旗のさお
     ubox(mb, (4.75, 18.3, -0.3), (0.25, 1.6, 2.6), lambda n: hexc("#e8c040"))       # 旗
     usphere(mb, Vector((0, 20.1, 0)), 1.0, lambda n: snow_col(bn(n)), scale=(4.0, 0.9, 2.8), seg=16, rings=8)
-    return build(mb, "Xmas_Mailbox", sharp_deg=50)
+    return build(kit.wood_grain(mb), "Xmas_Mailbox", sharp_deg=50)
 
 
 SLED_DECK = (-12.0, 8.4)    # すのこの、うしろと前のはし（z）
@@ -699,7 +785,7 @@ def make_sled():
     utube(mb, [Vector((-4.8, 3.9, 7.0)), Vector((-4.8, 4.1, 8.0)), Vector((-3.0, 2.0, 14.0)), Vector((0.0, 1.0, 16.5)), Vector((3.0, 2.0, 14.0)),
                Vector((4.8, 4.1, 8.0)), Vector((4.8, 3.9, 7.0))],
           [0.0, 0.28, 0.25, 0.25, 0.25, 0.28, 0.0], 6, lambda t, a, p, d: hexc("#d8c8a0"))
-    return build(mb, "Xmas_Sled", sharp_deg=40)
+    return build(kit.wood_grain(mb), "Xmas_Sled", sharp_deg=40)
 
 
 MITTEN_CUFF = Vector((0.0, 1.9, 4.2))     # 手ぶくろの口（ヤマネがねむる所）
@@ -738,16 +824,19 @@ LAMP_GLOW_C = Vector((0.0, 15.3, 0.0))
 def make_lamp():
     """ガーデンランプ（高さ 50cm ほど）：黒い鉄のはしら・四すみの柱のランタン・とがった屋根と、てっぺんの玉"""
     mb = MB()
-    ucyl(mb, (0, -2.0, 0), 0.42, 15.5, lambda t, a, p: IRON, seg=10)
-    ucyl(mb, (0, -0.2, 0), 1.1, 1.0, lambda t, a, p: IRON, seg=12)
+    ucyl(mb, (0, -2.0, 0), 0.42, 15.5, lambda t, a, p: IRON, seg=16)
+    ucyl(mb, (0, -0.2, 0), 1.1, 1.0, lambda t, a, p: IRON, seg=24)
+    ulathe(mb, (0, 0, 0), [(0.42, 0.75), (0.95, 0.8), (0.72, 1.15), (0.42, 1.5)], 20, lambda t, a, p: IRON)      # 根もとの、くびれた飾り
+    for y in (6.8, 12.4):
+        ulathe(mb, (0, y, 0), [(0.4, -0.3), (0.62, -0.12), (0.62, 0.12), (0.4, 0.3)], 16, lambda t, a, p: IRON)          # 柱の輪
     ubox(mb, (0, 13.3, 0), (3.6, 0.5, 3.6), lambda n: IRON)
     for sx in (-1, 1):
         for sz in (-1, 1):
             ubox(mb, (1.55 * sx, 15.4, 1.55 * sz), (0.35, 4.2, 0.35), lambda n: IRON)
     prism(mb, [Vector((-2.2, 17.4, -2.2)), Vector((2.2, 17.4, -2.2)), Vector((2.2, 17.4, 2.2)), Vector((-2.2, 17.4, 2.2))], (0, 0.5, 0), lambda n: IRON)
     ulathe(mb, (0, 17.7, 0), [(0.0, 0.0), (2.0, 0.0), (0.3, 2.2), (0.0, 2.3)], 4, lambda t, a, p: IRON, phase=math.pi / 4)
-    usphere(mb, Vector((0, 20.2, 0)), 0.45, lambda n: shiny(GOLD, bn(n)), seg=8, rings=6)
-    usphere(mb, Vector((0, 17.95, 0)), 1.0, lambda n: snow_col(bn(n)), scale=(2.1, 0.45, 2.1), seg=12, rings=6)
+    usphere(mb, Vector((0, 20.2, 0)), 0.45, lambda n: shiny(GOLD, bn(n)), seg=18, rings=12)
+    usphere(mb, Vector((0, 17.95, 0)), 1.0, lambda n: snow_col(bn(n)), scale=(2.1, 0.45, 2.1), seg=28, rings=10)
     return build(mb, "Xmas_Lamp", sharp_deg=50)
 
 
@@ -784,7 +873,7 @@ def make_fence():
         x = lerp(-(FENCE_HALF - 0.7), FENCE_HALF - 0.7, u)
         pts.append(Vector((x, 10.3 - 1.6 * math.sin(math.pi * u), FENCE_WIRE_Z)))
     utube(mb, pts, [0.12] * 13, 5, lambda t, a, p, d: hexc("#2a3a2a"))
-    return build(mb, "Xmas_Fence", sharp_deg=40)
+    return build(kit.wood_grain(mb), "Xmas_Fence", sharp_deg=40)
 
 
 def make_fence_lights():
@@ -794,23 +883,124 @@ def make_fence_lights():
         u = i / 12
         x = lerp(-(FENCE_HALF - 0.7), FENCE_HALF - 0.7, u)
         y = 10.3 - 1.6 * math.sin(math.pi * u) - 0.35
-        usphere(mb, Vector((x, y, FENCE_WIRE_Z)), 0.32, lambda n, i=i: BULBS[i % len(BULBS)], scale=(1.0, 1.35, 1.0), seg=8, rings=5)
+        usphere(mb, Vector((x, y, FENCE_WIRE_Z)), 0.32, lambda n, i=i: BULBS[i % len(BULBS)], scale=(1.0, 1.35, 1.0), seg=12, rings=8)
     return build(mb, "Xmas_FenceLights")
 
 
 def make_candy_cane():
-    """キャンディケイン（赤と白のしま。雪にさしてある。高さ 25cm ほど）"""
+    """キャンディケイン（赤と白のしま。雪にさしてある。高さ 25cm ほど）：しまは、ぐるぐるまく 2 本の太い赤と、細い赤"""
     mb = MB()
-    pts = [Vector((0, -2.0 + 10.2 * i / 20, 0)) for i in range(20)]
-    for i in range(12):
-        th = 1.15 * math.pi * i / 11
-        pts.append(Vector((0, 8.2 + math.sin(th) * 1.6, 1.6 - math.cos(th) * 1.6)))
-
-    def col(t, a, p, d):
-        return RED if math.sin(t * 30.0 + a) > 0.15 else WHITE    # ななめに、ぐるぐるまく赤いしま
-    utube(mb, pts, [0.6] * len(pts), 14, col)
-    usphere(mb, pts[-1], 0.6, lambda n: WHITE, seg=10, rings=6)
+    path = [Vector((0, -2.0 + 10.2 * i / 40, 0)) for i in range(40)]
+    for i in range(28):
+        th = 1.15 * math.pi * i / 27
+        path.append(Vector((0, 8.2 + math.sin(th) * 1.6, 1.6 - math.cos(th) * 1.6)))
+    pts = [UV(p) for p in path]
+    T, Ns = kit.path_frames(pts)
+    seg, r = 20, 0.6
+    end = pts[-1]
+    # 先は、まるくとじる
+    ring_at = [(p, t, nn, r) for p, t, nn in zip(pts, T, Ns)] + [(end + T[-1] * (r * math.sin(a)), T[-1], Ns[-1], r * math.cos(a)) for a in (0.45, 0.85, 1.2)]
+    rows, s = [], 0.0
+    for i, (p, t, nn, rr) in enumerate(ring_at):
+        if i:
+            s += (p - ring_at[i - 1][0]).length
+        b = t.cross(nn)
+        # 列そのものを、軸のまわりにねじる（しまのふちが、なめらかな、らせんになる）
+        rows.append([mb.v(p + (nn * math.cos(a) + b * math.sin(a)) * rr, WHITE) for a in (TAU * j / seg + s * 1.15 for j in range(seg))])
+    red = {0, 1, 2, 3, 4, 10, 11, 12, 13, 14, 7, 17}
+    for A, B in zip(rows, rows[1:]):
+        for j in range(seg):
+            ids = (A[j], A[(j + 1) % seg], B[(j + 1) % seg], B[j])
+            if j in red:
+                mb.fc(ids, RED)
+            else:
+                mb.f(*ids)
+    tip = mb.v(end + T[-1] * r, WHITE)
+    foot = mb.v(pts[0], WHITE)
+    for j in range(seg):
+        k = (j + 1) % seg
+        ids = (rows[-1][j], rows[-1][k], tip)
+        mb.fc(ids, RED if j in red else WHITE)
+        mb.f(foot, rows[0][k], rows[0][j])
     return build(mb, "Xmas_CandyCane")
+
+
+def bough_tier(mb, z0, r0, z1, r1, n, last, seed, snow, jag=0.13, droop=0.5, rim_z=0.3):
+    """モミの 1 段（見た目）：n 本の枝が、まわりへはり出してたれる。枝のみねに、雪が舌の形につもる（ふちは、くっきり）。
+    snow = 枝先から上へ、雪のはば（みねの左右の列の数。1 本の枝は 8 列）のならび"""
+    rnd = random.Random(seed)
+    cols = n * 8
+    off = rnd.uniform(0, TAU)
+
+    def tri(c):
+        return 1.0 - abs(2.0 * ((c / 8.0) % 1.0) - 1.0)                     # 0 = 枝と枝のあいだ、1 = みね
+
+    def ring(r, z, jg, dr, ridge):
+        out = []
+        for c in range(cols):
+            a = off + TAU * c / cols
+            k = tri(c)
+            tooth = -0.035 if c % 2 else 0.0                                      # 葉先の、こまかなぎざぎざ
+            rr = r * (1.0 + jg * k ** 0.8 + (tooth if jg > 0.0 else 0.0)) + ridge * k
+            out.append(mb.v(Vector((math.cos(a) * rr, math.sin(a) * rr, z - dr * k)), FIR))
+        return out
+    inner = max(0.0, r1)
+    zs = z1 + 0.8
+    r_in = r0 - 0.5
+    rows = [ring(r0, z0 + rim_z, jag, droop, 0.0), ring(r_in, z0 + rim_z + 0.8, jag * 0.85, droop * 0.6, 0.0)]
+    for u in (0.28, 0.56, 0.8):
+        # 上へ行くほど、幹へよる（まっすぐな円すいより、少しへこむ）
+        rows.append(ring(lerp(r_in, inner, u) * (1.0 - 0.06 * math.sin(math.pi * u)), lerp(z0 + rim_z + 0.8, zs, u), 0.02, 0.0, 0.3 * (1.0 - u)))
+    if inner > 0.0:
+        rows.append(ring(inner, zs, 0.0, 0.0, 0.0))
+    width = [[max(0, min(4, w - (1 if rnd.random() < 0.3 else 0) + (1 if rnd.random() < 0.15 else 0))) if 0 < i else w for i, w in enumerate(snow)] for _ in range(n)]
+    for w in width:
+        for i in range(1, len(w)):
+            w[i] = max(w[i - 1] - 1, min(w[i - 1] + 1, w[i]))
+
+    def green(i, c):
+        g = mixc(FIR, FIR_LIGHT, 0.55 if c % 2 else 0.1)                              # 葉のすじ（1 列おき）
+        g = mixc(FIR_DARK, g, 0.45 + 0.55 * sstep(0.0, 0.6, tri(c + 0.5)))             # 枝のあいだは、こい
+        return mixc(g, FIR_LIGHT, 0.45) if i == 0 else g
+    for i in range(len(rows) - 1):
+        A, B = rows[i], rows[i + 1]
+        for c in range(cols):
+            d = (c + 1) % cols
+            w = width[c // 8]
+            lo, up = w[min(i, len(w) - 1)], w[min(i + 1, len(w) - 1)]
+            q = c % 8
+            k = q if q < 4 else 7 - q                                                    # みねまでの、左右の列（3 = みねのとなり）
+            a_in, b_in = k >= 4 - lo, k >= 4 - up
+            sn = mixc(SNOW, SNOW_SHADE, 0.25 if k < 3 else 0.0)
+            if a_in == b_in:
+                mb.fc((A[c], A[d], B[d], B[c]), sn if a_in else green(i, c))
+            else:
+                # 雪のふちが、1 列うつる所：四角を、ななめに塗り分ける
+                left = q < 4
+                if b_in == left:
+                    t0, t1 = (A[c], A[d], B[c]), (A[d], B[d], B[c])       # A[d]–B[c] の線で分ける
+                    s0, s1 = (False, True) if left else (True, False)
+                else:
+                    t0, t1 = (A[c], A[d], B[d]), (A[c], B[d], B[c])       # A[c]–B[d] の線で分ける
+                    s0, s1 = (True, False) if left else (False, True)
+                mb.fc(t0, sn if s0 else green(i, c))
+                mb.fc(t1, sn if s1 else green(i, c))
+    # てっぺん・裏（くらい）
+    tip = mb.v(Vector((0, 0, zs + (0.0 if last else 0.2))), FIR)
+    top = rows[-1]
+    if last:
+        tip2 = tip
+        for c in range(cols):
+            mb.fc((top[c], top[(c + 1) % cols], tip2), SNOW if snow[-1] >= 3 and c % 8 in (2, 3, 4, 5) else green(3, c))
+    else:
+        for c in range(cols):
+            mb.fc((top[c], top[(c + 1) % cols], tip), FIR_DARK)
+    mid = [mb.v(Vector((math.cos(off + TAU * c / cols) * r0 * 0.5, math.sin(off + TAU * c / cols) * r0 * 0.5, z0 - 0.1)), FIR_DARK) for c in range(cols)]
+    hub = mb.v(Vector((0, 0, z0 - 0.2)), FIR_DARK)
+    for c in range(cols):
+        d = (c + 1) % cols
+        mb.fc((mid[c], mid[d], rows[0][d], rows[0][c]), FIR_DARK)
+        mb.fc((hub, mid[d], mid[c]), FIR_DARK)
 
 
 def fir_tiers(mb, tiers, top, trunk_r, snow=0.75, seed=0, look=False):
@@ -819,6 +1009,10 @@ def fir_tiers(mb, tiers, top, trunk_r, snow=0.75, seed=0, look=False):
     for k, (z0, r0) in enumerate(tiers):
         z1 = tiers[k + 1][0] if k + 1 < len(tiers) else top
         r1 = tiers[k + 1][1] * 0.6 if k + 1 < len(tiers) else 0.0
+        if look:
+            last = k + 1 == len(tiers)
+            bough_tier(mb, z0, r0, z1, r1, max(5, 9 - k), last, seed * 31 + k, (0, 1, 2, 3, 3, 4) if snow > 0.0 else (0,) * 6)
+            continue
         prof = [(0.0, z0 - 0.2), (r0 * 0.5, z0 - 0.1), (r0, z0 + 0.3), (r0 - 0.5, z0 + 1.1)]
         prof += [(r1, z1 + 0.8), (0.0, z1 + 1.0)] if k + 1 < len(tiers) else [(0.0, z1 + 0.8)]
 
@@ -828,21 +1022,8 @@ def fir_tiers(mb, tiers, top, trunk_r, snow=0.75, seed=0, look=False):
             c = mixc(FIR, FIR_LIGHT, 0.3 * (0.5 + 0.5 * math.cos(a * 9)))
             nv = noise.noise(Vector((math.cos(a) * 2.5, math.sin(a) * 2.5, k * 2.3 + seed)))
             return mixc(c, SNOW, snow * sstep(-0.3, 0.2, nv)) if t > 0.4 else c
-        if not look:
-            lathe(mb, prof, 28, col, center=UV((0, 0, 0)),
-                  rfn=lambda t, a, k=k: 1.0 + (0.09 if 0.25 < t < 0.6 else 0.02) * (0.5 + 0.5 * math.cos(a * (9 + k))))
-            continue
-
-        def rfn2(t, a, k=k):
-            jag = 0.11 if 0.25 < t < 0.6 else 0.025
-            return 1.0 + jag * (0.6 * (0.5 + 0.5 * math.cos(a * (9 + k))) + 0.4 * (0.5 + 0.5 * math.cos(a * (27 + 2 * k) + 1.3)))
-
-        def col2(t, a, p, k=k):
-            c = col(t, a, p)
-            if t >= 0.3 and c != SNOW:
-                c = needle_tint(c, a, t, k)
-            return c
-        lathe(mb, finer(prof, 3), 72, col2, center=UV((0, 0, 0)), rfn=rfn2)
+        lathe(mb, prof, 28, col, center=UV((0, 0, 0)),
+              rfn=lambda t, a, k=k: 1.0 + (0.09 if 0.25 < t < 0.6 else 0.02) * (0.5 + 0.5 * math.cos(a * (9 + k))))
 
 
 
@@ -1036,7 +1217,7 @@ def make_warp_lights():
     for i in range(16):
         a = (i + 0.5) / 16 * math.tau
         c = RING_C + Vector((math.cos(a) * (RING_R + 0.38), math.sin(a) * (RING_R + 0.38), 0))
-        usphere(mb, c, 0.3, lambda n, i=i: BULBS[i % len(BULBS)], seg=8, rings=5)
+        usphere(mb, c, 0.3, lambda n, i=i: BULBS[i % len(BULBS)], seg=12, rings=8)
     return build(mb, "Xmas_WarpLights")
 
 

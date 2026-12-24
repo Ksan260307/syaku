@@ -250,8 +250,8 @@ namespace Shakutori.Tests
             UI.ForceTouch = true;
             Place(ForestLayout.Spawn, Vector3.forward);
             yield return Frames(3);
-            Assert.IsTrue(UI.SilkButtonIdle, "平らな所では、うすく");
-            Assert.AreEqual("がけのふちで糸", UI.SilkButtonText, "どこで使うボタンかを書く");
+            Assert.IsFalse(UI.SilkButtonIdle, "平らな所でも、跳べる");
+            Assert.AreEqual("ぴょんととぶ", UI.SilkButtonText, "押すとどうなるかを書く");
             var top = UI.Root.Q<Label>("btn-silk-top");
             Assert.AreEqual(DisplayStyle.Flex, top.resolvedStyle.display);
             UI.ForceTouch = null;

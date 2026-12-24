@@ -191,6 +191,8 @@ Shader "Shakutori/ToonSea"
                 if (_Glint > 0.0)
                 {
                     float g = vnoise(p * 6.0 + float2(t * 0.7, -t * 0.5)) * vnoise(p * 9.5 - t * 0.9);
+                    // 所々に、まとまって光る（海いちめんに、紙ふぶきのように散らさない）
+                    g *= 0.6 + 0.52 * vnoise(p * 0.45 + float2(-t * 0.12, t * 0.16));
                     // 遠くでは、きらめきの点が画面の点より小さくなって、海が白っぽく見えるので、近くだけ
                     half nearK = saturate((36.0 - distance(_WorldSpaceCameraPos.xyz, i.positionWS)) / 24.0);
                     col += smoothstep(0.6h, 0.82h, g) * _Glint * nearK * (0.4h + fres) * light.color * light.shadowAttenuation;

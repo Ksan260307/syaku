@@ -45,7 +45,7 @@ namespace Shakutori.Tests
         Vector3 Sky => TopSurface(ForestLayout.Spawn) + new Vector3(0f, 3.2f, 0f);
 
         [UnityTest]
-        public IEnumerator FirstSteps_AreSlowerThanCruising()
+        public IEnumerator FirstStep_IsQuick_ThenTheWalkSettles()
         {
             Place(ForestLayout.Spawn, Vector3.forward);
             yield return FaceCamera(Vector3.forward);
@@ -58,7 +58,9 @@ namespace Shakutori.Tests
             });
             Assert.IsTrue(durations.ContainsKey(1) && durations.ContainsKey(5), "何歩も歩いた");
             float cruise = (durations[4] + durations[5]) * 0.5f;
-            Assert.Greater(durations[1], cruise * 1.06f, $"歩きはじめの一歩はゆっくり first={durations[1]:0.000} cruise={cruise:0.000}");
+            // 1 歩目は、ちぢんだ体を前へのばすだけの短い一歩（押したらすぐ動く）。2 歩目の引き寄せからは、本来の速さへ少しずつ
+            Assert.Less(durations[1], cruise * 1.12f, $"歩きだしは、もたつかない first={durations[1]:0.000} cruise={cruise:0.000}");
+            Assert.Greater(durations[2], cruise * 0.98f, $"2 歩目は、まだ少しゆっくり second={durations[2]:0.000} cruise={cruise:0.000}");
         }
 
         [UnityTest]
@@ -181,7 +183,7 @@ namespace Shakutori.Tests
         [UnityTest]
         public IEnumerator Silk_DescentEasesIn()
         {
-            Vector3 top = Box(Sky, new Vector3(2f, 0.3f, 2f));
+            Vector3 top = Box(Sky + Vector3.up * 2f, new Vector3(2f, 0.3f, 2f));   // 地面の近くでは、ゆっくりになるので、高い所から
             Worm.Spawn(top + new Vector3(0f, 0f, -0.3f), Vector3.forward);
             yield return FaceCamera(Vector3.forward);
             GameInput.VirtualMove = Vector2.up;

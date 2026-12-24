@@ -134,11 +134,17 @@ def needle_pad(mb, center, rx, ry, rz, seed):
         th = math.pi * i / rings
         prof.append((math.sin(th), -math.cos(th)))
     tmp = MB()
+    # 葉の房のむら：房のまん中は明るく、すき間は暗い（形はかえない。上の面に、しずくがのっている）
+    tr = random.Random(seed + 5000)
+    tufts = [(Vector((math.cos(q) * r, math.sin(q) * r, 0.0))) for q, r in
+             ((tr.uniform(0, TAU), math.sqrt(tr.random()) * 0.95) for _ in range(int(7 + 5 * (rx + ry))))]
 
     def cf(t, a, p):
         n = p.normalized() if p.length > 1e-6 else Vector((0, 0, 1))
         c = mixc(NEEDLE_DARK, NEEDLE, sstep(-0.6, 0.5, n.z))
-        c = mixc(c, NEEDLE_TIP, 0.45 * sstep(0.3, 0.9, n.z) * (0.5 + 0.5 * noise.noise(p * 3 + off)))
+        d = min(math.hypot((p.x - q.x) * rx, (p.y - q.y) * ry) for q in tufts)
+        c = mixc(c, NEEDLE_TIP, 0.75 * sstep(0.75, 0.1, d) * sstep(-0.1, 0.5, n.z))
+        c = mixc(c, NEEDLE_DARK, 0.6 * sstep(0.6, 1.3, d))
         return with_alpha(c, 1.0)
     lathe(tmp, prof, 22, cf, rfn=lambda t, a: 1.0 + 0.12 * noise.noise(Vector((math.cos(a) * 2.5, math.sin(a) * 2.5, t * 3)) + off))
     for i, p in enumerate(tmp.V):
@@ -146,6 +152,8 @@ def needle_pad(mb, center, rx, ry, rz, seed):
         # 上はほとんど平ら（乗れる）、下はふっくら
         z = z * (0.55 if z > 0 else 1.0)
         bump = 0.08 * noise.noise(p * 4.0 + off)
+        # 針の葉のすじ：まん中から外へ（座標のたて = まん中からの遠さ + 2000。左右対称にして、つなぎ目を作らない）
+        tmp.UVG[i] = (abs(math.atan2(p.y * ry, p.x * rx)) * (rx + ry) * 0.5, math.hypot(p.x * rx, p.y * ry) - 0.8 * z * rz + 2000.0)
         tmp.V[i] = Vector((p.x * rx, p.y * ry, z * rz + bump))
     mb.add(tmp, Matrix.Translation(Vector(center)))
     PINE_PADS.append((Vector(center), (rx + ry) * 0.5, rz))
@@ -360,7 +368,7 @@ def make_hut(look=True):
     # 入り口の石段（2 段）
     box(mb, (-3.0, -hd - 1.6, 0.35), (3.4, 1.6, 0.7), lambda n: scalec(GRANITE_B, 0.9 + 0.1 * n.z))
     box(mb, (-3.0, -hd - 2.7, 0.0), (3.6, 1.4, 0.6), lambda n: scalec(GRANITE_A, 0.9 + 0.1 * n.z))
-    return build(mb, "Mtn_Hut" if look else "Mtn_Hut_Col", smooth=False)
+    return build(kit.wood_grain(mb) if look else mb, "Mtn_Hut" if look else "Mtn_Hut_Col", smooth=False)
 
 
 # ---------------------------------------------------------------------------
@@ -397,7 +405,7 @@ def make_sign():
         for k in range(3):
             xs = x0 + sx * (0.7 + k * 0.9)
             box(mb, (xs, -0.56, z), (0.5, 0.04, 0.12), lambda n: hexc("#3a2a1e"))
-    return build(mb, "Mtn_Sign", smooth=False)
+    return build(kit.wood_grain(mb), "Mtn_Sign", smooth=False)
 
 
 def make_summit_post():
@@ -419,7 +427,7 @@ def make_summit_post():
             if rnd.random() < 0.8:
                 box(mb, (0, -0.76, zc + 0.35 - j * 0.35), (rnd.uniform(0.35, 0.7), 0.04, 0.09), lambda n: hexc("#2e241c"))
         box(mb, (rnd.uniform(-0.15, 0.15), -0.76, zc), (0.09, 0.04, 0.9), lambda n: hexc("#2e241c"))
-    return build(mb, "Mtn_SummitPost", smooth=False)
+    return build(kit.wood_grain(mb), "Mtn_SummitPost", smooth=False)
 
 
 def make_benchmark():
@@ -672,7 +680,7 @@ def make_plank(name="Mtn_Plank", length=PLANK_LEN, width=3.0):
     for k in range(3):
         x = -width * 0.28 + k * width * 0.28
         box(mb, (x, -length / 2, 0.115), (0.03, length * 0.96, 0.01), lambda n: hexc("#9a7448"))
-    return build(mb, name, smooth=False)
+    return build(kit.wood_grain(mb), name, smooth=False)
 
 
 STEP_PILLAR_H = 9.0
@@ -730,7 +738,7 @@ def make_sign_post():
     wood = hexc("#b08a5a")
     box(mb, (0, 0, SIGN_POST_H / 2 - 0.2), (0.7, 0.7, SIGN_POST_H + 0.4), lambda n: scalec(wood, 0.9 + 0.1 * n.x))
     box(mb, (0, 0, SIGN_POST_H + 0.05), (0.95, 0.95, 0.3), lambda n: hexc("#7a5a36"))
-    return build(mb, "Mtn_SignPost", smooth=False)
+    return build(kit.wood_grain(mb), "Mtn_SignPost", smooth=False)
 
 
 def make_sign_arrow():
@@ -752,7 +760,7 @@ def make_sign_arrow():
         for sy in (-1, 1):
             for (cx, cz, w, h) in strokes:
                 box(mb, (-1.0 - k * 0.9 + cx * (-sy), sy * 0.11, cz), (w, 0.02, h), lambda n: hexc("#3a2a1e"))
-    return build(mb, "Mtn_SignArrow", smooth=False)
+    return build(kit.wood_grain(mb), "Mtn_SignArrow", smooth=False)
 
 
 def glyph_strokes(rnd, size=0.5):

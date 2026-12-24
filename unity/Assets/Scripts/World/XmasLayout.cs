@@ -240,7 +240,7 @@ namespace Shakutori
                     _landmarks[8].view = new ArrivalView(new Vector2(Tree.x, Tree.y - 4.3f), new Vector3(0f, 20f, -30f), 6f, 5f, onTop: true);               // ツリーの上の段から、村を見わたす
                     // 地図や図鑑から移動したときに始める所
                     _landmarks[1].travel = new ArrivalView(Snowman, new Vector3(Tree.x, 24f, Tree.y), 4f, 6f, onTop: true);   // 雪だるまの頭の上から、ツリーのぜんたい（地面の高さからでは、すその下しか見えない）
-                    _landmarks[3].travel = new ArrivalView(new Vector2(-29.5f, 8f), new Vector3(Snowman.x, 12f, Snowman.y), 6f, 6f, onTop: true);   // そばのランプの屋根の上から、雪だるまの顔とバケツのぼうし
+                    _landmarks[3].travel = new ArrivalView(new Vector2(-27.8f, 8.5f), new Vector3(Snowman.x, 12f, Snowman.y), 6f, 6f, onTop: true);   // そばのランプの屋根のはし（とがった所のわき：後ろのカメラが、屋根にじゃまされない）から、雪だるまの顔とバケツのぼうし
                     _landmarks[4].travel = new ArrivalView(new Vector2(24f, -23f), new Vector3(Pond.x, 0f, Pond.y), 26f, 6f);         // 池のほとりから、氷を見下ろす
                     _landmarks[5].travel = new ArrivalView(door + (Tree - door).normalized * 24f, new Vector3(door.x, 12f, door.y), 4f, 6f);   // 家の前庭から、とびらと窓のあかり
                     _landmarks[7].travel = new ArrivalView(new Vector2(-55f, -24f), new Vector3(Sled.x, 2f, Sled.y), 7f, 6f);             // 西から、そりの全体（トナカイのいる東がわをよける）

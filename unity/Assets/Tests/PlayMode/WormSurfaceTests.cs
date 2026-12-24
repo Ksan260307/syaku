@@ -93,7 +93,7 @@ namespace Shakutori.Tests
             Vector3 on = go.transform.position + rot * new Vector3(0f, 0.2f, 0f);
             Worm.Spawn(on, rot * Vector3.forward);
             yield return FaceCamera(Vector3.forward);
-            yield return Seconds(3f);
+            yield return Seconds(4f);   // 高い所に出てきて、足をそろえ、まわりを見わたすのが終わるまで
             Assert.Less(Worm.HeadLevelTilt, -0.08f, "上り坂では、頭を少し下げて水平に");
         }
 

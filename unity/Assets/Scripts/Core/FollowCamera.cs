@@ -22,7 +22,7 @@ namespace Shakutori
         /// </summary>
         public float framingTilt = 5f;
         public float yaw;
-        public float autoFollowDelay = 2.2f;
+        public float autoFollowDelay = 1.3f;
         public bool titleMode = true;
 
         Vector3 _focus;
@@ -37,6 +37,7 @@ namespace Shakutori
         bool _init;
         Camera _cam;
         float _aimBlend;
+        float _rush;             // 走る速さで広がる画角
         // ゆれは減衰ばね：ぶつかった力でぐっと下へ動き、行き来しながら小さくなっていく
         Vector2 _shakePos, _shakeVel;
         int _shakeCount;
@@ -195,7 +196,10 @@ namespace Shakutori
                     if (h.sqrMagnitude > 0.01f && !towardCamera && !pullingBack)
                     {
                         float want = Mathf.Atan2(h.x, h.z) * Mathf.Rad2Deg;
-                        yaw = Mathf.LerpAngle(yaw, want, ShakuMath.DampFactor(0.6f, dt));
+                        // 向きが大きくちがうほど、しっかり回り込む。まわりはじめは、そっと
+                        float off = Mathf.Abs(Mathf.DeltaAngle(yaw, want));
+                        float speed = Mathf.Lerp(0.6f, 1.35f, Mathf.InverseLerp(8f, 60f, off)) * Mathf.Clamp01((_sinceManual - autoFollowDelay) / 0.8f);
+                        yaw = Mathf.LerpAngle(yaw, want, ShakuMath.DampFactor(speed, dt));
                     }
                 }
                 // 背伸びしたら少し見上げる
@@ -205,6 +209,9 @@ namespace Shakutori
             if (_cam != null)
             {
                 float fov = Mathf.Clamp(SaveSystem.Settings.fov, 40f, 70f) - 6f * _aimBlend;
+                // はやく走る・ためて跳ぶと、画角が少し広がって、速さが伝わる（「画面のゆれをへらす」なら、しない）
+                _rush = Mathf.Lerp(_rush, titleMode || SaveSystem.Settings.reduceMotion ? 0f : target.SprintBlend * (target.IsMoving ? 1f : 0.4f) - 0.5f * target.HopCharge, ShakuMath.DampFactor(4f, dt));
+                fov += 4f * _rush;
                 _cam.fieldOfView = Mathf.Lerp(_cam.fieldOfView, fov, ShakuMath.DampFactor(8f, dt));
             }
             Apply(dt, false);
@@ -247,7 +254,7 @@ namespace Shakutori
             Vector3 want = target.CameraFocus;
             // 糸をねらうときは、肩ごしに少し寄る
             if (_aimBlend > 0f) want += Quaternion.Euler(0f, yaw, 0f) * Vector3.right * (0.35f * _aimBlend) + Vector3.up * (0.2f * _aimBlend);
-            _focus = snap ? want : Vector3.SmoothDamp(_focus, want, ref _focusVel, 0.12f, Mathf.Infinity, Mathf.Max(dt, 1e-4f));
+            _focus = snap ? want : Vector3.SmoothDamp(_focus, want, ref _focusVel, target.IsMoving ? 0.17f : 0.13f, Mathf.Infinity, Mathf.Max(dt, 1e-4f));
             Quaternion rot = Quaternion.Euler(pitch, yaw, 0f);
             Vector3 back = rot * Vector3.back;
 
@@ -257,6 +264,9 @@ namespace Shakutori
             float baseDist = Mathf.Lerp(_zoomDist, Mathf.Min(_zoomDist, 2.2f), _aimBlend);
             float d = baseDist;
             if (Physics.SphereCast(_focus, 0.1f, back, out var hit, baseDist, ShakuConst.SurfaceMask, QueryTriggerInteraction.Ignore))
+                d = Mathf.Max(0.35f, hit.distance - 0.05f);
+            // 転がる大きな物（ビーチボールなど）の中へは入らない。どんぐりのような小さな物では、近づかない
+            if (Physics.SphereCast(_focus, 0.25f, back, out hit, d, 1 << ShakuConst.RollingLayer, QueryTriggerInteraction.Ignore) && hit.collider.bounds.extents.y > 0.9f)
                 d = Mathf.Max(0.35f, hit.distance - 0.05f);
             if (snap) _currentDist = d;
             else _currentDist = d < _currentDist ? Mathf.Lerp(_currentDist, d, ShakuMath.DampFactor(25f, dt)) : Mathf.Lerp(_currentDist, d, ShakuMath.DampFactor(3f, dt));

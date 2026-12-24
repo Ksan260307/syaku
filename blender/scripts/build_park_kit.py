@@ -274,7 +274,7 @@ def make_seesaw_plank():
         rod(mb, (x, -1.05, 2.4), (x, 1.05, 2.4), 0.2, PAINT_BLUE, seg=8)
         # 下のゴム（地面に当たるところ）
         box(mb, (11.4 * sx, 0, -0.15), (0.9, 1.6, 0.3), lit(hexc("#2f3236")))
-    return build(mb, "Park_SeesawPlank", smooth=True, sharp_deg=40)
+    return build(kit.wood_grain(mb), "Park_SeesawPlank", smooth=True, sharp_deg=40)
 
 
 # ---------------------------------------------------------------------------
@@ -321,7 +321,7 @@ def make_sandbox_frame():
     box(mb, (0, -D * 0.5 + t * 0.5, hgt * 0.5 - 0.3), (W, t, hgt + 0.6), plank)
     box(mb, (W * 0.5 - t * 0.5, 0, hgt * 0.5 - 0.3), (t, D - 2 * t, hgt + 0.6), plank)
     box(mb, (-W * 0.5 + t * 0.5, 0, hgt * 0.5 - 0.3), (t, D - 2 * t, hgt + 0.6), plank)
-    return build(mb, "Park_SandboxFrame", smooth=False)
+    return build(kit.wood_grain(mb), "Park_SandboxFrame", smooth=False)
 
 
 SAND = hexc("#e2cf9c")
@@ -359,23 +359,37 @@ def make_bucket():
 
 
 def make_shovel():
-    """おもちゃのスコップ（長さ 5。+Y が先）"""
+    """おもちゃのスコップ（長さ 5。+Y が先）：にぎる輪のある柄と、へりの立った、くぼんださじ"""
     mb = MB()
-    yel = hexc("#f6c43a")
-    rod(mb, (0, -2.6, 0.25), (0, 0.6, 0.25), 0.22, yel, seg=10)
-    uv_sphere(mb, Vector((0, -2.7, 0.25)), 0.38, lambda n: yel, seg=10, rings=6)
+    yel, dark, hi = hexc("#f6c43a"), hexc("#d99a22"), hexc("#ffdf7a")
+    # 柄と、にぎる輪（三角の輪）
+    q, rr = kit.bent([(0, -1.9, 0.3), (0, -0.6, 0.34), (0, 0.3, 0.36), (0, 0.9, 0.3)], [0.24, 0.2, 0.2, 0.26], 4)
+    tube(mb, q, rr, 12, lambda t, a, p, d: mixc(dark, yel, sstep(-0.6, 0.4, d.z)))
+    loop = [(0, -1.8, 0.3), (0.42, -2.05, 0.3), (0.62, -2.5, 0.3), (0.45, -2.78, 0.3), (0, -2.84, 0.3), (-0.45, -2.78, 0.3), (-0.62, -2.5, 0.3), (-0.42, -2.05, 0.3), (0, -1.8, 0.3)]
+    q, rr = kit.bent(loop, [0.17] * 9, 3)
+    tube(mb, q, rr, 10, lambda t, a, p, d: mixc(dark, yel, sstep(-0.6, 0.4, d.z)))
+    # さじ：はばは肩で広く、先はまるくとがる。両わきと肩が立ち、まん中がくぼむ（表・裏・ふち）
+    nu, nv = 14, 10
 
-    def rfn(th):
-        return 1.0
-
-    blade = MB()
-
-    def cf(rho, th, p):
-        return scalec(yel, 0.95 + 0.1 * rho)
-    polar_sheet(blade, lambda th: 1.1 + 0.25 * math.cos(th), cf, n_ang=24, n_rad=4,
-                zfn=lambda rho, th: 0.25 * rho * rho * (0.5 + 0.5 * abs(math.sin(th))))
-    mb.add(blade, Matrix.Translation((0, 1.6, 0.18)) @ Matrix.Diagonal((1.0, 1.4, 1.0, 1.0)))
-    return build(mb, "Park_Shovel", smooth=True)
+    def pt(u, v, under):
+        w = 1.12 * math.sin(math.pi / 2 * min(1.0, 0.22 + u / 0.2)) ** 0.8 * (max(0.0, 1.0 - max(0.0, (u - 0.35) / 0.65) ** 2.2)) ** 0.5
+        z = 0.12 + 0.3 * abs(v) ** 2.4 * (1.0 - 0.75 * u) * sstep(-0.05, 0.25, u) + 0.24 * sstep(0.2, 0.0, u) * (1.0 - 0.5 * v * v) - (0.09 if under else 0.0)
+        return Vector((v * max(w, 0.02), 0.55 + 2.5 * u, z))
+    grids = []
+    for under in (False, True):
+        grids.append([[mb.v(pt(i / nu, -1.0 + 2.0 * j / nv, under), mixc(yel, hi, 0.7 * abs(-1.0 + 2.0 * j / nv) ** 3) if not under else dark)
+                       for j in range(nv + 1)] for i in range(nu + 1)])
+    top, bot = grids
+    for i in range(nu):
+        for j in range(nv):
+            mb.f(top[i][j], top[i][j + 1], top[i + 1][j + 1], top[i + 1][j])
+            mb.f(bot[i][j], bot[i + 1][j], bot[i + 1][j + 1], bot[i][j + 1])
+    rim_t = [top[i][0] for i in range(nu + 1)] + [top[nu][j] for j in range(1, nv + 1)] + [top[i][nv] for i in range(nu - 1, -1, -1)] + [top[0][j] for j in range(nv - 1, 0, -1)]
+    rim_b = [bot[i][0] for i in range(nu + 1)] + [bot[nu][j] for j in range(1, nv + 1)] + [bot[i][nv] for i in range(nu - 1, -1, -1)] + [bot[0][j] for j in range(nv - 1, 0, -1)]
+    m = len(rim_t)
+    for k in range(m):
+        mb.fc((rim_t[k], rim_t[(k + 1) % m], rim_b[(k + 1) % m], rim_b[k]), hi)
+    return build(mb, "Park_Shovel", smooth=True, sharp_deg=70)
 
 
 # ---------------------------------------------------------------------------
@@ -430,7 +444,7 @@ def make_bench():
         rod(mb, (x, 1.3, 0.0), (x, 1.3, 4.3), 0.22, STEEL_DARK, seg=8)
         rod(mb, (x, -1.5, 0.0), (x, -1.9, 9.0), 0.22, STEEL_DARK, seg=8)
         rod(mb, (x, 1.3, 4.3), (x, -1.7, 4.3), 0.2, STEEL_DARK, seg=8)
-    return build(mb, "Park_Bench", smooth=True, sharp_deg=40)
+    return build(kit.wood_grain(mb), "Park_Bench", smooth=True, sharp_deg=40)
 
 
 # ---------------------------------------------------------------------------
@@ -608,14 +622,17 @@ def make_tire(name, paint):
 
 
 def make_ball():
+    """ビーチボール：赤と白の 12 枚の布（さかいめは、くっきり）。上と下に、白いまるいふた"""
     mb = MB()
-    red = hexc("#ec4a4a")
-    white = hexc("#fbf6ee")
+    red, white = hexc("#ec4a4a"), hexc("#fbf6ee")
+    seg = 36
+    uv_sphere(mb, Vector((0, 0, 0)), 2.4, lambda n: white, seg=seg, rings=22)
 
-    def col(n):
-        band = abs(math.atan2(n.y, n.x)) % (math.pi / 3) < math.pi / 6
-        return red if band else white
-    uv_sphere(mb, Vector((0, 0, 0)), 2.4, col, seg=36, rings=20)
+    def panel(p):
+        if abs(p.z) > 2.4 * 0.955:
+            return white
+        return red if math.floor((math.atan2(p.y, p.x) % TAU) / TAU * 12) % 2 == 0 else white
+    mb.paint(panel)
     return build(mb, "Park_Ball")
 
 
@@ -785,15 +802,28 @@ def make_kunugi(look=True):
 def make_marble():
     """ビー玉（ガラスの中に、色のおびがうずを巻く）。押すと転がる"""
     mb = MB()
-    glass = hexc("#9fd8f2")
-
-    def col(n):
-        a = math.atan2(n.y, n.x) + n.z * 2.4
-        band = 0.5 + 0.5 * math.sin(a * 2.0)
-        c = mixc(glass, hexc("#2f8fd8"), sstep(0.75, 0.95, band))
-        c = mixc(c, hexc("#f2f9ff"), sstep(0.6, 0.95, n.z) * 0.5)
-        return c
-    uv_sphere(mb, Vector((0, 0, 0)), 0.9, col, seg=28, rings=16)
+    glass, blue, deep, white = hexc("#a9def4"), hexc("#2f8fd8"), hexc("#1c62b4"), hexc("#f2f9ff")
+    seg, rings = 36, 30
+    band = {0: blue, 1: deep, 2: blue, 3: white, 12: blue, 13: deep, 14: blue, 15: white, 24: blue, 25: deep, 26: blue, 27: white}
+    rows = []
+    for i in range(rings + 1):
+        th = math.pi * i / rings
+        r, z = math.sin(th) * 0.9, -math.cos(th) * 0.9
+        if i in (0, rings):
+            rows.append([mb.v(Vector((0, 0, z)), glass)])
+            continue
+        rows.append([mb.v(Vector((math.cos(a) * r, math.sin(a) * r, z)), mixc(glass, white, sstep(0.3, 0.9, z / 0.9) * 0.4))
+                     for a in (TAU * j / seg + z * 1.5 for j in range(seg))])   # 上へ行くほど、ねじれる（帯がうずを巻く）
+    # 帯は、ねじれた列にそって塗る（ふちが、なめらかなうずの線になる）
+    for i in range(rings):
+        A, B = rows[i], rows[i + 1]
+        for j in range(seg):
+            k = (j + 1) % seg
+            ids = (A[0], B[k], B[j]) if len(A) == 1 else (A[j], A[k], B[0]) if len(B) == 1 else (A[j], A[k], B[k], B[j])
+            if j in band and 2 < i < rings - 3:
+                mb.fc(ids, band[j])
+            else:
+                mb.f(*ids)
     return build(mb, "Park_Marble")
 
 

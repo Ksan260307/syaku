@@ -19,11 +19,11 @@ import random
 import sys
 
 import bpy
-from mathutils import Matrix, Vector, noise
+from mathutils import Matrix, Quaternion, Vector, noise
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_forest_kit as kit  # noqa: E402
-from build_forest_kit import MB, TAU, build, hexc, lathe, lerp, mixc, scalec, sstep, tube, uv_sphere  # noqa: E402
+from build_forest_kit import MB, TAU, build, clamp01, hexc, lathe, lerp, mixc, scalec, sstep, tube, uv_sphere, wood_grain  # noqa: E402
 from build_park_kit import box  # noqa: E402
 from build_shrine_kit import grid_box, sliced_hull  # noqa: E402
 
@@ -119,6 +119,16 @@ def make_walls():
     def logcol(t, a, p, d):
         c = mixc(LOG, LOG_DARK, 0.25 + 0.25 * math.sin(p.x * 0.9 + p.y * 0.7) + 0.2 * noise.noise(p * 0.15))
         return scalec(c, 0.82 + 0.18 * max(0.0, d.z))
+
+    def log(a, b):
+        """丸太 1 本：両はしに、明るい切り口（空洞に見えないように）"""
+        tube(mb, [a, b], [LOG_R, LOG_R], 12, logcol)
+        ax = (b - a).normalized()
+        for end, d in ((a, -ax), (b, ax)):
+            up = Vector((0, 0, 1))
+            side = up.cross(d)
+            ring = [mb.v(end + (side * math.cos(TAU * j / 12) + up * math.sin(TAU * j / 12)) * LOG_R, mixc(LOG, WOOD_LIGHT, 0.7)) for j in range(12)]
+            mb.f(*ring)
     for k in range(logs):
         y = step * (k + 0.5)
         off = LOG_R * 0.75
@@ -126,13 +136,16 @@ def make_walls():
         for zs, holes in ((-1, holes_s), (1, [])):
             z = zs * (HALF_Z + off)
             for a, b in _spans(-HALF_X - over, HALF_X + over, holes, y):
-                tube(mb, [U(a, y, z), U(b, y, z)], [LOG_R, LOG_R], 12, logcol)
-        # 西と東のかべ（z の向きに長い）。かどで、半分ずらして組む
+                log(U(a, y, z), U(b, y, z))
+        # 西と東のかべ（z の向きに長い）。かどで、半分ずらして組む。床ぎわにも 1 本（幅木の上のすき間から、外が見えない）
+        if k == 0:
+            for x in (-HALF_X - off, HALF_X + off):
+                log(U(x, 0.4, -HALF_Z - over), U(x, 0.4, HALF_Z + over))
         for xs, holes in ((-1, []), (1, holes_e)):
             x = xs * (HALF_X + off)
             yy = y + step * 0.5 if k < logs - 1 else y
             for a, b in _spans(-HALF_Z - over, HALF_Z + over, holes, yy):
-                tube(mb, [U(x, yy, a), U(x, yy, b)], [LOG_R, LOG_R], 12, logcol)
+                log(U(x, yy, a), U(x, yy, b))
     # 妻かべ（三角の所）：たての板
     for xs in (-1, 1):
         x = xs * (HALF_X + 1.0)
@@ -143,6 +156,8 @@ def make_walls():
                 continue
             ubox(mb, (x, (WALL_H + top) / 2, z), (1.6, top - WALL_H, 4.0),
                  lambda n, k=k: scalec(mixc(WOOD_DARK, WOOD, 0.4 + 0.2 * math.sin(k * 1.7)), 0.85 + 0.15 * abs(n.x)))
+            # うら板：板と板のあいだのすき間から、外の空が見えないように
+            ubox(mb, (x + xs * 1.0, (WALL_H + top) / 2, z), (0.5, top - WALL_H, 4.6), scalec(WOOD_DARK, 0.55))
     # とびらのわく・窓のわくと窓台
     frame = WOOD_DARK
     a, b, h = DOOR
@@ -173,7 +188,7 @@ def make_walls():
             ubox(mb, ((x0 + x1) / 2, 1.5, zs * (HALF_Z - 0.4)), (x1 - x0, 3.0, 1.0), WOOD_DARK)
     for xs in (-1, 1):
         ubox(mb, (xs * (HALF_X - 0.4), 1.5, 0), (1.0, 3.0, HALF_Z * 2), WOOD_DARK)
-    return build(mb, "Hut_Walls", smooth=True, sharp_deg=40)
+    return build(wood_grain(mb), "Hut_Walls", smooth=True, sharp_deg=40)
 
 
 def make_walls_col():
@@ -223,16 +238,31 @@ def make_roof():
     over = 6.0
     run = HALF_Z + 6.0
     rise = (RIDGE_H - WALL_H) * run / HALF_Z
-    slope = math.atan2(RIDGE_H - WALL_H, HALF_Z)
     length = math.hypot(run, rise)
     for zs in (-1, 1):
-        # 屋根板（内がわから見える面）
-        for k in range(int(length / 3.0)):
-            u = (k + 0.5) / int(length / 3.0)
-            z = zs * u * run
-            y = RIDGE_H - (RIDGE_H - WALL_H) * abs(z) / HALF_Z + 1.4
-            ubox(mb, (0, y, z), (HALF_X * 2 + over * 2, 1.2, 3.0 / math.cos(slope) - 0.2),
-                 lambda n, k=k: scalec(mixc(WOOD, WOOD_DARK, 0.35 + 0.3 * math.sin(k * 2.3)), 0.8 + 0.2 * max(0.0, -n.z)))
+        # 屋根板（内がわから見える面）：むねから軒へ、少しずつ重ねてふく（板のあいだから、空が見えない）
+        n = int(length / 4.6)
+        for k in range(n):
+            tone = scalec(mixc(WOOD, WOOD_DARK, 0.35 + 0.3 * math.sin(k * 2.3)), 0.94)
+            q = []
+            for u, lift in ((k / n, 0.0), ((k + 1) / n + 0.03, 0.55)):          # 下のはしは、次の板の上にかさなる
+                z = zs * u * run
+                y = RIDGE_H - (RIDGE_H - WALL_H) * abs(z) / HALF_Z + 0.8 + lift
+                for dy in (0.0, 0.7):
+                    q.append((y + dy, z))
+            (ya0, za), (ya1, _), (yb0, zb), (yb1, _) = q
+            x0, x1 = -HALF_X - over, HALF_X + over
+            mid = (0.0, (ya0 + yb1) / 2, (za + zb) / 2)
+            c = [mb.v(U(x, y, z), tone) for x in (x0, x1) for y, z in ((ya0, za), (ya1, za), (yb1, zb), (yb0, zb))]
+            for ids in ((0, 1, 2, 3), (4, 5, 6, 7), (0, 3, 7, 4), (1, 2, 6, 5), (0, 1, 5, 4), (3, 2, 6, 7)):
+                f = [c[i] for i in ids]
+                nn = (mb.V[f[1]] - mb.V[f[0]]).cross(mb.V[f[2]] - mb.V[f[0]])
+                if nn.dot(sum((mb.V[i] for i in f), Vector()) / 4 - U(*mid)) < 0:
+                    f.reverse()
+                if ids in ((0, 1, 5, 4), (3, 2, 6, 7)):
+                    mb.fc(f, scalec(WOOD_DARK, 0.3))   # 板の段の小口は、こい影の色（日が当たると、すき間から光がもれたように見える）
+                else:
+                    mb.f(*f)
         # たる木
         for i in range(-6, 7):
             x = i * 11.5
@@ -241,7 +271,7 @@ def make_roof():
             tube(mb, [a, b], [1.6, 1.6], 6, lambda t, ang, p, d: scalec(WOOD_DARK, 0.85 + 0.15 * max(0.0, d.z)), oval=(1.0, 1.4))
     # むね木
     tube(mb, [U(-HALF_X - over, RIDGE_H - 2.0, 0), U(HALF_X + over, RIDGE_H - 2.0, 0)], [2.6, 2.6], 10, lambda t, a, p, d: LOG_DARK)
-    return build(mb, "Hut_Roof", smooth=True, sharp_deg=40)
+    return build(wood_grain(mb), "Hut_Roof", smooth=True, sharp_deg=40)
 
 
 def face_in(mb, pts_u, inside_u, col):
@@ -279,7 +309,7 @@ def make_beams():
              lambda n, x=x: scalec(mixc(LOG, LOG_DARK, 0.45), 0.8 + 0.2 * max(0.0, n.z)))
         # 屋根を支える束（つか）と、斜めのほおづえ
         ubox(mb, (x, (BEAM_Y + BEAM_W + RIDGE_H) / 2, 0), (3.0, RIDGE_H - BEAM_Y - BEAM_W, 3.0), LOG_DARK)
-    return build(mb, "Hut_Beams", smooth=False)
+    return build(wood_grain(mb), "Hut_Beams", smooth=False)
 
 
 # ---------------------------------------------------------------------------
@@ -300,7 +330,7 @@ def make_door():
     uv_sphere(tmp, Vector((-w + 3.0, -3.4, h * 0.48)), 1.3, lambda n: BRASS, seg=10, rings=6)
     # 内がわ（北）へ 100 度ひらく（ちょうつがいは西のはし）
     mb.add(tmp, Matrix.Translation(hinge) @ Matrix.Rotation(math.radians(100), 4, "Z"))
-    return build(mb, "Hut_Door", smooth=False)
+    return build(wood_grain(mb), "Hut_Door", smooth=False)
 
 
 def make_view():
@@ -388,22 +418,53 @@ def make_stove():
 
 
 def make_stove_fire():
-    """ストーブのとびらの窓から見える火（光る部品）"""
+    """ストーブのとびらの窓から見える火（光る部品）：おきの上に、炎の舌が 7 本。根もとはだいだい、先は明るい黄色"""
     mb = MB()
-    ubox(mb, (0, 16.5, STOVE_D / 2 + 0.95), (9.0, 6.0, 0.3), lambda n: hexc("#ffb040"))
-    for k in range(5):
-        ubox(mb, (-3.6 + k * 1.8, 14.3, STOVE_D / 2 + 1.05), (1.2, 1.6 + (k % 2) * 1.4, 0.2), lambda n: hexc("#ffe28a"))
+    z = STOVE_D / 2 + 0.95
+    ubox(mb, (0, 16.5, z), (9.0, 6.0, 0.3), lambda n: hexc("#e8792a"))
+    for layer, (n, h0, col0, col1, wide) in enumerate(((7, 4.6, hexc("#ff9a30"), hexc("#ffc24a"), 0.95), (5, 3.0, hexc("#ffc84a"), hexc("#fff0a0"), 0.7))):
+        zz = z + 0.25 + 0.12 * layer
+        for k in range(n):
+            x = (k - (n - 1) / 2) * 8.0 / n
+            h = h0 * (0.72 + 0.28 * math.sin(k * 2.4 + 1.0 + layer))
+            bend = 0.35 * math.sin(k * 1.9 + layer)
+            rows = []
+            for i in range(8):
+                t = i / 7
+                w = wide * math.sin(math.pi * (0.32 + 0.68 * t)) ** 0.9 * (1.0 - 0.15 * t)      # しずくの形
+                cx = x + bend * t * t + 0.12 * math.sin(t * 7 + k)
+                y = 13.55 + h * t
+                c = mixc(col0, col1, t)
+                rows.append([mb.v(U(cx, y, zz), c)] if i == 7 else [mb.v(U(cx - w, y, zz), c), mb.v(U(cx + w, y, zz), c)])
+            for A, B in zip(rows, rows[1:]):
+                mb.f(*((A[0], A[1], B[1], B[0]) if len(B) == 2 else (A[0], A[1], B[0])))
     return build(mb, "Hut_StoveFire", smooth=False)
 
 
 def make_kettle():
     mb = MB()
     enamel = hexc("#c84a3a")
-    prof = [(0.0, 0.0), (4.6, 0.0), (5.4, 1.4), (5.4, 4.2), (4.2, 6.4), (2.0, 7.0), (2.0, 7.6), (0.0, 7.6)]
-    lathe(mb, prof, 20, lambda t, a, p: mixc(enamel, hexc("#f08a6a"), 0.3 * max(0.0, math.cos(a - 0.7))) if t < 0.85 else IRON)
-    uv_sphere(mb, U(0, 8.2, 0), 0.9, lambda n: IRON, seg=8, rings=5)
-    tube(mb, [U(0, 3.0, 4.6), U(0, 4.6, 7.2), U(0, 6.4, 8.6)], [1.1, 0.8, 0.55], 8, lambda t, a, p, d: enamel)
-    tube(mb, [U(-4.2, 6.0, 0), U(-3.0, 10.5, 0), U(0, 11.8, 0), U(3.0, 10.5, 0), U(4.2, 6.0, 0)], [0.45] * 5, 6, lambda t, a, p, d: IRON)
+    prof = [(0.0, 0.0), (4.6, 0.0), (5.4, 1.4), (5.4, 4.2), (4.2, 6.0), (2.6, 6.7), (2.4, 7.1), (1.6, 7.5), (0.0, 7.7)]
+    # 胴はまるく、ふたの段と、白いすじ
+    def body(t, a, p):
+        if t > 0.8:
+            return IRON
+        c = mixc(enamel, hexc("#f08a6a"), 0.3 * max(0.0, math.cos(a - 0.7)))
+        return mixc(c, hexc("#7e2a22"), 0.6 * sstep(0.9, 0.2, p.z))
+    lathe(mb, prof, 32, body, fine=3)
+    uv_sphere(mb, U(0, 8.2, 0), 0.9, lambda n: IRON, seg=14, rings=9)
+    # 口：S の字に曲がって、先が少しひらく（穴は、こい色）
+    q, rr = kit.bent([U(0, 2.6, 4.4), U(0, 3.6, 6.4), U(0, 5.6, 7.6), U(0, 6.9, 9.0)], [1.35, 0.95, 0.7, 0.75], 5)
+    ring = tube(mb, q, rr, 12, lambda t, a, p, d: enamel)[-1]
+    hole = mb.v(q[-1] - (q[-1] - q[-2]) * 0.8, SOOT)
+    for j in range(len(ring)):
+        mb.fc((hole, ring[j], ring[(j + 1) % len(ring)]), SOOT)
+    # つる：両わきの耳から、まるく立ち上がる。にぎる所は木
+    q, rr = kit.bent([U(-4.3, 5.9, 0), U(-4.4, 8.4, 0), U(-2.7, 11.0, 0), U(0, 11.9, 0), U(2.7, 11.0, 0), U(4.4, 8.4, 0), U(4.3, 5.9, 0)], [0.42] * 7, 5)
+    tube(mb, q, rr, 8, lambda t, a, p, d: IRON)
+    tube(mb, q[11:20], [0.0] + [0.68] * 7 + [0.0], 10, lambda t, a, p, d: WOOD)
+    for sx in (-1, 1):
+        uv_sphere(mb, U(4.35 * sx, 5.7, 0), 0.75, lambda n: IRON, seg=10, rings=6)
     return build(mb, "Hut_Kettle", smooth=True)
 
 
@@ -516,7 +577,7 @@ def make_table():
         ubox(mb, (sx * (TABLE_W / 2 - 3.5), TABLE_H - 5.5, 0), (1.6, 5.0, TABLE_D - 10.0), WOOD_DARK)   # 幕板
     for sz in (-1, 1):
         ubox(mb, (0, TABLE_H - 5.5, sz * (TABLE_D / 2 - 4.0)), (TABLE_W - 9.0, 5.0, 1.6), WOOD_DARK)
-    return build(mb, "Hut_Table", smooth=False)
+    return build(wood_grain(mb), "Hut_Table", smooth=False)
 
 
 def make_bench():
@@ -525,7 +586,7 @@ def make_bench():
     for sz in (-1, 1):
         ubox(mb, (0, (BENCH_H - 2.0) / 2, sz * (BENCH_D / 2 - 5.0)), (BENCH_W - 2.0, BENCH_H - 2.0, 2.0), WOOD_DARK)
     ubox(mb, (0, 4.0, 0), (1.6, 1.6, BENCH_D - 10.0), WOOD_DARK)
-    return build(mb, "Hut_Bench", smooth=False)
+    return build(wood_grain(mb), "Hut_Bench", smooth=False)
 
 
 # ---------------------------------------------------------------------------
@@ -572,7 +633,7 @@ def make_bunk():
     for k in range(6):
         y = 8.0 + k * 9.0
         ubox(mb, (lx, y, BUNK_D / 2 + 1.0), (10.0, 1.4, 1.6), WOOD_LIGHT)
-    return build(mb, "Hut_Bunk", smooth=False)
+    return build(wood_grain(mb), "Hut_Bunk", smooth=False)
 
 
 # ---------------------------------------------------------------------------
@@ -615,7 +676,7 @@ def make_shelf():
     ucyl(mb, (6.0, SHELF_YS[2], 0.0), 2.2, 1.0, IRON, seg=12)
     ucyl(mb, (6.0, SHELF_YS[2] + 1.0, 0.0), 1.8, 4.0, hexc("#f6d898"), seg=12)
     ucyl(mb, (6.0, SHELF_YS[2] + 5.0, 0.0), 2.2, 1.2, IRON, seg=12)
-    return build(mb, "Hut_Shelf", smooth=True, sharp_deg=40)
+    return build(wood_grain(mb), "Hut_Shelf", smooth=True, sharp_deg=40)
 
 
 # ---------------------------------------------------------------------------
@@ -650,10 +711,97 @@ def make_doormat():
     ubox(mb, (0, 0.25, 0), (30.0, 0.5, 18.0), hexc("#7a5a3a"))
     for k in range(9):
         ubox(mb, (-12.0 + k * 3.0, 0.55, 0), (1.2, 0.2, 16.0), hexc("#a8865a"))
-    return build(mb, "Hut_DoorMat", smooth=False)
+    return build(wood_grain(mb), "Hut_DoorMat", smooth=False)
 
 
 BOOTS = ((-3.2, 8.0), (3.4, -14.0))   # 2 本の長ぐつ（Unity の x と、まわす角度）
+
+
+def boot_foot(y, grow=0.0):
+    """足の形の、右と左のはば（つま先は広く、土ふまずで細く、かかとはまるい）"""
+    t = (y + 6.0) / 12.0
+    w = 2.4 * (max(0.0, 1.0 - abs(2.0 * t - 1.0) ** 3.4)) ** 0.5 * (1.0 - 0.17 * math.exp(-((t - 0.6) / 0.16) ** 2))
+    return w + grow if w > 0.0 else 0.0
+
+
+BOOT_YS = [-6.0, -5.88, -5.5, -4.8, -3.8, -2.6, -1.4, -0.2, 1.0, 2.2, 3.4, 4.5, 5.3, 5.8, 5.98, 6.0]
+# 革の輪切り（前後の位置, 高さ）：かかとからつま先まで
+BOOT_PROF = [(-5.95, 0.55), (-5.6, 1.7), (-4.9, 2.7), (-3.9, 3.35), (-2.7, 3.65), (-1.5, 4.0), (-0.4, 4.9), (0.8, 6.0), (2.4, 6.2), (3.8, 6.0), (4.9, 5.4), (5.6, 4.4), (5.9, 3.0)]
+BOOT_CY = 2.6
+
+
+def boot_prism(tmp, z0, z1, grow, col, arch=0.35):
+    """足の形の、厚い底（arch は、土ふまずのうき）"""
+    low, top = [], []
+    out = [(boot_foot(y, grow), y) for y in BOOT_YS] + [(-boot_foot(y, grow), y) for y in reversed(BOOT_YS[1:-1])]
+    for x, y in out:
+        heel = 0.0 if y > 2.4 or y < 0.6 else arch
+        low.append(tmp.v(Vector((x, y, z0 + heel)), col))
+        top.append(tmp.v(Vector((x, y, z1)), col))
+    m = len(out)
+    for j in range(m):
+        tmp.f(low[j], low[(j + 1) % m], top[(j + 1) % m], top[j])
+    tmp.f(*top)
+    tmp.f(*reversed(low))
+
+
+def boot_leather(tmp, prof, colfn):
+    """革：かまぼこ形の輪切りをつなぐ（下は、底の中へ）"""
+    rings = []
+    seg = 16
+    for y, h in prof:
+        w = max(0.12, boot_foot(y, -0.12))
+        ring = []
+        for j in range(seg + 1):
+            a = math.pi * j / seg
+            sx, sz = math.cos(a), math.sin(a)
+            ring.append(tmp.v(Vector((math.copysign(abs(sx) ** 0.75, sx) * w, y, 1.15 + (sz ** 0.8) * h)), colfn(y)))
+        rings.append(ring)
+    for A, B in zip(rings, rings[1:]):
+        for j in range(seg):
+            tmp.f(A[j], B[j], B[j + 1], A[j + 1])
+    tmp.f(*reversed(rings[0]))
+    tmp.f(*rings[-1])
+
+
+def boot_shaft(tmp, upper, cuff):
+    """筒と、折り返したはき口（中は、こい色のくぼみ）"""
+    cy = BOOT_CY
+    q, rr = kit.bent([Vector((0, cy, 3.2)), Vector((0, cy + 0.05, 5.6)), Vector((0, cy + 0.15, 8.0)), Vector((0, cy + 0.2, 9.4))], [2.75, 2.55, 2.5, 2.65], 3)
+    tube(tmp, q, rr, 22, lambda t, a, p, d: upper)
+    c = Vector((0, cy + 0.2, 0))
+    lathe(tmp, [(2.6, 8.5), (2.95, 8.7), (3.1, 9.3), (3.0, 9.95), (2.7, 10.15), (2.35, 9.9), (2.2, 8.6), (0.0, 7.4)], 24,
+          lambda t, a, p: cuff if t < 0.75 else SOOT, center=c, fine=2)
+
+
+def boot_look(tmp, sole, upper):
+    """山ぐつの見た目：足の形の底（かかとと、ぎざぎざの山）・つま先から甲へつながる革・まるいはき口・くつひも・ベロ"""
+    toe_c, cuff = scalec(upper, 0.72), hexc("#b84a3a")
+    # 底：2 枚がさね（黒いゴムと、明るいぬい目の線）
+    boot_prism(tmp, 0.0, 0.85, 0.0, sole)
+    boot_prism(tmp, 0.85, 1.25, 0.14, hexc("#c9a06a"), arch=0.0)
+    boot_leather(tmp, BOOT_PROF, lambda y: toe_c if y < -3.6 else upper)
+    boot_shaft(tmp, upper, cuff)
+    # ベロと、くつひも（甲の上で、ばってんに）、ちょう結び
+    lace, eye = hexc("#e8c040"), hexc("#c9a050")
+    front = [Vector((0, -2.1, 5.0)), Vector((0, -1.1, 5.9)), Vector((0, -0.35, 7.0)), Vector((0, 0.0, 8.2))]
+    for k, f in enumerate(front):
+        w = 1.0 - 0.05 * k
+        if k + 1 < len(front):
+            g = front[k + 1]
+            for sx in (-1, 1):
+                tube(tmp, [f + Vector((-w * sx, 0.35, 0)), f.lerp(g, 0.5) + Vector((0, -0.18 - 0.08 * sx, 0.06)), g + Vector((w * sx, 0.35, 0))], [0.15, 0.17, 0.15], 6, lambda t, a, p, d: lace)
+        for sx in (-1, 1):
+            uv_sphere(tmp, f + Vector((w * sx, 0.3, 0)), 0.24, lambda n: eye, seg=8, rings=6)
+    knot = Vector((0, -0.3, 8.35))
+    uv_sphere(tmp, knot, 0.32, lambda n: lace, seg=8, rings=6)
+    for sx in (-1, 1):
+        q, rr = kit.bent([knot, knot + Vector((0.9 * sx, -0.5, 0.45)), knot + Vector((1.5 * sx, -0.55, -0.1)), knot + Vector((0.8 * sx, -0.45, -0.4)), knot], [0.12] * 5, 3)
+        tube(tmp, q, rr, 6, lambda t, a, p, d: lace)
+        tube(tmp, [knot, knot + Vector((0.45 * sx, -0.5, -0.8)), knot + Vector((0.7 * sx, -0.75, -1.7))], [0.12, 0.12, 0.1], 6, lambda t, a, p, d: lace)
+    # うしろの、つまみの輪
+    q, rr = kit.bent([Vector((0, 5.35, 9.0)), Vector((0, 6.0, 9.7)), Vector((0, 5.7, 10.6)), Vector((0, 5.1, 9.9))], [0.2] * 4, 3)
+    tube(tmp, q, rr, 6, lambda t, a, p, d: cuff)
 
 
 def boot(mb, x, rot, part=None):
@@ -663,17 +811,14 @@ def boot(mb, x, rot, part=None):
     sole = hexc("#3a3230")
     upper = hexc("#7a4a2a")
     if part is None:
-        box(tmp, Vector((0, 0, 0.6)), (4.8, 12.0, 1.2), sole)
+        boot_look(tmp, sole, upper)
     elif part == "sole":
-        box(tmp, Vector((0, 0, 0.3)), (4.8, 12.0, 1.8), sole)
-    if part in (None, "toe"):
-        uv_sphere(tmp, Vector((0, -2.6, 2.6)), 1.0, lambda n: upper, seg=14, rings=8, scale=Vector((2.5, 3.6, 2.0)))   # つま先（Unity の +z）
-    if part in (None, "shaft"):
-        tube(tmp, [Vector((0, 2.0, 1.2)), Vector((0, 2.6, 6.0)), Vector((0, 2.8, 10.0))], [3.2, 2.7, 2.6], 14,
-             lambda t, a, p, d: upper if t < 0.9 else hexc("#b84a3a"))
-        uv_sphere(tmp, Vector((0, 2.8, 10.0)), 1.0, lambda n: SOOT, seg=12, rings=4, scale=Vector((2.2, 2.2, 0.3)))   # はき口
-        for k in range(4):
-            tube(tmp, [Vector((-1.8, 0.4, 3.0 + k * 1.6)), Vector((1.8, 0.4, 3.0 + k * 1.6))], [0.25, 0.25], 4, lambda t, a, p, d: hexc("#e8c040"))
+        boot_prism(tmp, -0.6, 1.25, 0.14, sole, arch=0.0)
+    if part == "toe":
+        boot_leather(tmp, BOOT_PROF[:8], lambda y: upper)   # つま先から甲（Unity の +z）
+    if part == "shaft":
+        boot_leather(tmp, BOOT_PROF[7:], lambda y: upper)
+        boot_shaft(tmp, upper, upper)
     if part in ("toe", "shaft"):
         box(tmp, Vector((0, -2.6 if part == "toe" else 2.0, 0.3)), (0.5, 0.5, 1.8), sole)
     mb.add(tmp, Matrix.Translation(U(x, 0, 0)) @ Matrix.Rotation(rot, 4, "Z"))
@@ -686,8 +831,8 @@ def make_boots():
     return build(mb, "Hut_Boots", smooth=True, sharp_deg=50)
 
 
-BOOT_SKIRT = 2.65   # 長ぐつの当たり判定：つま先は、この高さ（いちばん太い所）から下を、まっすぐ床の下まで
-BOOT_SHAFT_SKIRT = 1.6   # 筒は、この高さ（下の口の少し上。切り口の間かくより上）から下を、まっすぐ床の下まで
+BOOT_SKIRT = 1.6   # 長ぐつの当たり判定：つま先は、この高さ（いちばん太い所）から下を、まっすぐ床の下まで
+BOOT_SHAFT_SKIRT = 1.6   # 筒とかかとは、この高さ（底のすぐ上。切り口の間かくより上）から下を、まっすぐ床の下まで
 
 
 def make_boots_col():
@@ -767,34 +912,125 @@ def make_mug():
     mb = MB()
     blue = hexc("#3f6ea8")
     prof = [(0.0, 0.0), (3.0, 0.0), (3.2, 0.3), (3.2, 4.6), (2.8, 4.6), (2.8, 0.8), (0.0, 0.8)]
-    lathe(mb, prof, 18, lambda t, a, p: hexc("#f2f0ea") if t > 0.5 else blue)
-    tube(mb, [U(3.0, 3.8, 0), U(4.8, 3.6, 0), U(5.0, 2.0, 0), U(3.0, 1.4, 0)], [0.45] * 4, 6, lambda t, a, p, d: blue)
+    white = hexc("#f2f0ea")
+    lathe(mb, prof, 32, lambda t, a, p: white if t > 0.5 else blue)
+    # 口の、白いまるいふちと、まるい取っ手
+    tube(mb, [U(math.cos(TAU * i / 32) * 3.0, 4.62, math.sin(TAU * i / 32) * 3.0) for i in range(33)], [0.24] * 33, 6, lambda t, a, p, d: white)
+    q, rr = kit.bent([U(3.0, 3.9, 0), U(4.3, 4.0, 0), U(5.1, 3.1, 0), U(4.8, 1.9, 0), U(3.0, 1.2, 0)], [0.42, 0.4, 0.4, 0.4, 0.42], 4)
+    tube(mb, q, rr, 8, lambda t, a, p, d: blue)
     return build(mb, "Hut_Mug", smooth=True)
 
 
 def make_bread():
+    """まな板の上の、いなかパン：こんがりした皮に、ななめの切れ目。切った 1 枚が、前にたおれている"""
     mb = MB()
     ubox(mb, (0, 0.6, 0), (16.0, 1.2, 10.0), lambda n: scalec(WOOD_LIGHT, 1.0 if n.z > 0.5 else 0.8))   # まな板
-    uv_sphere(mb, U(-1.5, 3.4, 0), 1.0, lambda n: mixc(hexc("#c07a3a"), hexc("#8a4e22"), sstep(0.2, 0.9, n.z)), seg=18, rings=10,
-              scale=Vector((6.0, 3.0, 3.6)))
-    # 切った面
-    uv_sphere(mb, U(4.4, 3.3, 0), 1.0, lambda n: hexc("#f2dca8") if n.x < -0.3 else hexc("#c07a3a"), seg=14, rings=8,
-              scale=Vector((0.8, 2.7, 3.2)))
-    return build(mb, "Hut_Bread", smooth=True)
+    crust, dark, flour, crumb = hexc("#c07a3a"), hexc("#8a4e22"), hexc("#f0d8a8"), hexc("#f6e4b8")
+
+    def loaf(t, a, p, d):
+        # 切れ目：ななめの 4 本の線（中の白い所が見える）
+        s = (p.x * 0.55 + p.y * 0.35) % 1.75
+        cut = sstep(0.42, 0.2, abs(s - 0.87)) * sstep(3.6, 4.8, p.z)
+        c = mixc(crust, dark, sstep(0.25, 0.95, d.z) * 0.8)
+        return mixc(c, flour, cut)
+    # 胴：断面は底の平たいかまぼこ。はしは切り口（まっすぐ）
+    n = 26
+    pts, rr = [], []
+    for i in range(n):
+        t = i / (n - 1)
+        pts.append(U(-7.2 + 10.0 * t, 3.2, 0))
+        rr.append(3.25 * math.sqrt(max(0.0, 1.0 - max(0.0, 1.0 - t / 0.42) ** 2.2)) if i else 0.0)
+    first = len(mb.V)
+    rings = tube(mb, pts, rr, 26, loaf, oval=(0.78, 1.0))
+    for v in mb.V[first:]:
+        v.z = max(1.2, v.z)
+    ring = rings[-1]                                                       # 切り口（まわりに、皮の線）
+    cc = mb.v(U(2.8, 3.2, 0), crumb)
+    m = len(ring)
+    inner = [mb.v(mb.V[i].lerp(mb.V[cc], 0.12), crumb) for i in ring]
+    for j in range(m):
+        k = (j + 1) % m
+        mb.fc((ring[j], ring[k], inner[k], inner[j]), dark)
+        mb.fc((inner[j], inner[k], cc), crumb)
+    # 切った 1 枚（パンの横に、ねかせてある）
+    sl = MB()
+    prof = [(math.cos(TAU * j / 26) * 3.2, max(-2.0, math.sin(TAU * j / 26) * 2.5)) for j in range(26)]
+    low = [sl.v(Vector((x, y, 0.0)), crust) for x, y in prof]
+    top = [sl.v(Vector((x, y, 0.8)), crust) for x, y in prof]
+    inn = [sl.v(Vector((x * 0.9, y * 0.9, 0.84)), crumb) for x, y in prof]
+    c1 = sl.v(Vector((0, 0.2, 0.84)), crumb)
+    for j in range(26):
+        k = (j + 1) % 26
+        sl.f(low[j], low[k], top[k], top[j])
+        sl.fc((top[j], top[k], inn[k], inn[j]), crust)
+        sl.fc((inn[j], inn[k], c1), crumb)
+    mb.add(sl, Matrix.Translation(U(5.6, 1.2, 0.3)) @ Matrix.Rotation(math.radians(95), 4, "Z"))
+    return build(mb, "Hut_Bread", smooth=True, sharp_deg=55)
 
 
 def make_map():
+    """山の地図：等高線・川・登山道（赤い点線）・山のしるし・方位。紙には、おりめと、少しめくれた角"""
     mb = MB()
-    ubox(mb, (0, 0.1, 0), (18.0, 0.2, 13.0), PAPER)
-    rnd = random.Random(5)
-    for k in range(6):
-        pts = []
-        y0 = rnd.uniform(-5, 5)
-        for i in range(8):
-            x = -8 + i * 2.3
-            pts.append(U(x, 0.25, y0 + 1.5 * math.sin(i * 0.9 + k)))
-        tube(mb, pts, [0.12] * len(pts), 4, lambda t, a, p, d, k=k: hexc("#8a6a4a") if k % 2 else hexc("#4a7a9a"))
-    uv_sphere(mb, U(3.0, 0.3, 1.0), 1.0, lambda n: hexc("#d84a3a"), seg=8, rings=4, scale=Vector((0.6, 0.6, 0.15)))
+    paper = hexc("#efe3c4")
+    W, D, nx, nz = 18.0, 13.0, 24, 12
+
+    def top(x, z):
+        fold = 0.05 * abs(math.sin(math.pi * (x / W + 0.5) * 4)) ** 0.5              # 4 つおりのおりめ
+        curl = 0.55 * max(0.0, (x / W + z / D) - 0.72) ** 1.5                          # 右上の角が、めくれている
+        return 0.14 + fold + curl
+    grid = [[mb.v(U((i / nx - 0.5) * W, top((i / nx - 0.5) * W, (j / nz - 0.5) * D), (j / nz - 0.5) * D),
+                  scalec(paper, 0.93 if i % 6 == 0 and 0 < i < nx else 1.0)) for j in range(nz + 1)] for i in range(nx + 1)]
+    under = [[mb.v(mb.V[v] - Vector((0, 0, 0.12)), scalec(paper, 0.8)) for v in row] for row in grid]
+    for i in range(nx):
+        for j in range(nz):
+            mb.f(grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1])
+            mb.f(under[i][j], under[i][j + 1], under[i + 1][j + 1], under[i + 1][j])
+    rim = lambda g: [g[i][0] for i in range(nx)] + [g[nx][j] for j in range(nz)] + [g[i][nz] for i in range(nx, 0, -1)] + [g[0][j] for j in range(nz, 0, -1)]
+    a, b = rim(grid), rim(under)
+    for k in range(len(a)):
+        q = (k + 1) % len(a)
+        mb.f(a[k], b[k], b[q], a[q])
+    if (mb.V[grid[1][0]] - mb.V[grid[0][0]]).cross(mb.V[grid[0][1]] - mb.V[grid[0][0]]).z < 0:
+        mb.F = [f[::-1] for f in mb.F]
+
+    def line(pts, w, col, closed=False, dash=False):
+        """紙の上の、平たい線（(x, z) のならび）"""
+        m = len(pts)
+        rows = []
+        for i, (x, z) in enumerate(pts):
+            p0, p1 = pts[(i - 1) % m if closed else max(0, i - 1)], pts[(i + 1) % m if closed else min(m - 1, i + 1)]
+            dx, dz = p1[0] - p0[0], p1[1] - p0[1]
+            ln = math.hypot(dx, dz) or 1.0
+            ox, oz = -dz / ln * w / 2, dx / ln * w / 2
+            y = top(x, z) + 0.02
+            rows.append((mb.v(U(x + ox, y, z + oz), col), mb.v(U(x - ox, y, z - oz), col)))
+        for i in range(m if closed else m - 1):
+            if dash and i % 3 == 2:
+                continue
+            A, B = rows[i], rows[(i + 1) % m]
+            f = (A[0], A[1], B[1], B[0])
+            if (mb.V[f[1]] - mb.V[f[0]]).cross(mb.V[f[2]] - mb.V[f[0]]).z < 0:
+                f = f[::-1]
+            mb.f(*f)
+    brown, blue, red, ink, green = hexc("#a9835a"), hexc("#4a86b8"), hexc("#d2402e"), hexc("#4a3a2c"), hexc("#7fa05a")
+    # 等高線：2 つの山
+    for cx, cz, r0, n in ((-3.6, 1.4, 3.6, 5), (4.2, -1.6, 2.7, 4)):
+        for k in range(n):
+            r = r0 * (1.0 - k / n)
+            line([(cx + math.cos(t) * r * (1.25 + 0.14 * math.sin(3 * t + k * 0.4)), cz + math.sin(t) * r * (0.95 + 0.12 * math.cos(2 * t + 1 + k * 0.3)))
+                  for t in (TAU * i / 40 for i in range(40))], 0.09, brown, closed=True)
+    line([(-8.6 + i * 0.62, -4.6 + 1.1 * math.sin(i * 0.42) + 0.09 * i) for i in range(28)], 0.26, blue)      # 川
+    line([(-7.4 + 11.4 * t, -2.6 + 5.6 * t - 6.0 * t * t * (1.0 - t) * 1.6 + 0.7 * math.sin(t * 9)) for t in (i / 54 for i in range(55))], 0.2, red, dash=True)   # 登山道
+    for x, z, s, c in ((-3.6, 1.4, 0.75, ink), (4.2, -1.6, 0.6, ink)):                                          # 頂上の三角
+        line([(x - s * 0.8, z - s * 0.5), (x, z + s * 0.8), (x + s * 0.8, z - s * 0.5)], 0.16, c, closed=True)
+    for x, z in ((-6.9, 3.9), (-6.1, 4.4), (-6.4, 3.3), (1.0, 4.2), (1.9, 4.6), (7.0, 1.6), (6.2, 2.1)):       # 林
+        line([(x + math.cos(TAU * i / 10) * 0.26, z + math.sin(TAU * i / 10) * 0.26) for i in range(10)], 0.16, green, closed=True)
+    line([(7.4, 3.0), (7.4, 5.0)], 0.12, ink)                                                                    # 方位
+    line([(7.0, 4.3), (7.4, 5.0), (7.8, 4.3)], 0.12, ink)
+    for s0, s1 in (((-0.45, -0.45), (0.45, 0.45)), ((-0.45, 0.45), (0.45, -0.45))):                              # 山小屋の、赤い×
+        line([(4.0 + s0[0], 3.0 + s0[1]), (4.0 + s1[0], 3.0 + s1[1])], 0.2, red)
+    m = 0.55                                                                                                     # わく
+    line([(-W / 2 + m, -D / 2 + m), (W / 2 - m, -D / 2 + m), (W / 2 - m, D / 2 - m), (-W / 2 + m, D / 2 - m), (-W / 2 + m, -D / 2 + m)], 0.09, brown)
     return build(mb, "Hut_Map", smooth=False)
 
 
@@ -839,7 +1075,7 @@ def make_lamp():
 
 def make_lamp_glow():
     mb = MB()
-    uv_sphere(mb, U(0, -23.0, 0), 1.0, lambda n: hexc("#ffd080"), seg=12, rings=8, scale=Vector((2.2, 2.2, 3.4)))
+    uv_sphere(mb, U(0, -23.0, 0), 1.0, lambda n: hexc("#ffd080"), seg=20, rings=14, scale=Vector((2.2, 2.2, 3.4)))
     return build(mb, "Hut_LampGlow", smooth=True)
 
 
@@ -862,7 +1098,7 @@ def make_clock():
     ubox(mb, (0, -12.0, 1.2), (8.0, 14.0, 2.4), WOOD_DARK)
     tube(mb, [U(0, -6.0, 2.6), U(1.0, -15.0, 2.6)], [0.3, 0.3], 4, lambda t, a, p, d: BRASS)
     uv_sphere(mb, U(1.1, -16.0, 2.7), 1.5, lambda n: BRASS, seg=10, rings=6, scale=Vector((1, 0.4, 1)))
-    return build(mb, "Hut_Clock", smooth=True)
+    return build(wood_grain(mb), "Hut_Clock", smooth=True)
 
 
 BUCKET_FOOT = 6.25   # バケツの当たり判定の、まっすぐな足の半径（見た目の外がわが、この太さになる高さまで）
@@ -878,13 +1114,20 @@ def make_bucket(look=True):
     if not look:
         foot_z = (BUCKET_FOOT - 6.0) / (7.2 - 6.0) * 10.0   # 見た目の外がわが、足と同じ太さになる高さ（そこから上は、見た目と同じ面）
         prof = [(0.0, -0.6), (BUCKET_FOOT, -0.6), (BUCKET_FOOT, foot_z)] + prof[2:]
-    lathe(mb, prof, 22, lambda t, a, p: scalec(tin, 0.8 + 0.25 * max(0.0, math.cos(a - 0.6))) if t < 0.55 else hexc("#5a5e62"))
+    lathe(mb, prof, 36 if look else 22, lambda t, a, p: scalec(tin, 0.8 + 0.25 * max(0.0, math.cos(a - 0.6))) if t < 0.55 else hexc("#5a5e62"))
+    if look:
+        # 口のまるいふちと、胴の 2 本の輪
+        for z, r, th in ((10.0, 7.0, 0.34), (7.0, 6.92, 0.18), (2.6, 6.38, 0.18)):
+            ring = [U(math.cos(TAU * i / 36) * r, z, math.sin(TAU * i / 36) * r) for i in range(37)]
+            tube(mb, ring, [th] * 37, 6, lambda t, a, p, d: scalec(tin, 0.92))
     handle = [U(-7.0, 9.5, 0), U(-5.0, 15.0, 0), U(0, 17.0, 0), U(5.0, 15.0, 0), U(7.0, 9.5, 0)]
     radii = [0.35] * 5
     if not look:
         handle = [U(-7.0, 9.0, 0)] + handle + [U(7.0, 9.0, 0)]   # 両はしは、かべの中で細くとじる
         radii = [0.0] + radii + [0.0]
-    tube(mb, handle, radii, 5, lambda t, a, p, d: IRON)
+    if look:
+        handle, radii = kit.bent(handle, radii, 5)
+    tube(mb, handle, radii, 8 if look else 5, lambda t, a, p, d: IRON)
     # 当たり判定は、底と足の角を分ける（なめらかな法線のままだと、足の下の方が下を向き、床から見て「ひさし」になって登れない）
     return build(mb, "Hut_Bucket" if look else "Hut_Bucket_Col", smooth=True, sharp_deg=None if look else 40)
 
@@ -904,7 +1147,7 @@ def make_broom():
         tube(tmp, [top, bot], [0.18, 0.12], 3, lambda t, aa, p, d, c=c: c)
     tube(tmp, [Vector((-1.3, 0, 11.5)), Vector((1.3, 0, 11.5))], [0.6, 0.6], 6, lambda t, a, p, d: hexc("#b84a3a"))
     mb.add(tmp, Matrix.Rotation(math.radians(-14), 4, "X"))
-    return build(mb, "Hut_Broom", smooth=True)
+    return build(wood_grain(mb, slim=6.0), "Hut_Broom", smooth=True)
 
 
 def make_herbs():
@@ -972,16 +1215,27 @@ def make_mouse_hole():
 # ---------------------------------------------------------------------------
 def make_crumb():
     mb = MB()
-    uv_sphere(mb, U(0, 0.35, 0), 1.0, lambda n: hexc("#f0d8a0") if n.z > 0.2 else hexc("#c08a4a"), seg=8, rings=5,
+    uv_sphere(mb, U(0, 0.35, 0), 1.0, lambda n: mixc(hexc("#c08a4a"), hexc("#f0d8a0"), sstep(-0.1, 0.35, n.z)), seg=18, rings=11,
               scale=Vector((0.6, 0.45, 0.38)))
+    for i, p in enumerate(mb.V):                                       # ちぎれたパンの、でこぼこ
+        k = 1.0 + 0.2 * noise.noise(p * 3.4) + 0.1 * noise.noise(p * 8.0)
+        mb.V[i] = Vector((p.x * k, p.y * k, max(0.0, 0.35 + (p.z - 0.35) * k)))
     mb.xform(Matrix.Scale(0.55, 4))   # 本物の大きさ（しゃくとりむしの体長くらい）
     return build(mb, "Hut_Crumb", smooth=True)
 
 
 def make_seed():
     mb = MB()
-    uv_sphere(mb, U(0, 0.3, 0), 1.0, lambda n: hexc("#2e2a28") if abs(n.x) < 0.5 else hexc("#e8e2d4"), seg=10, rings=6,
-              scale=Vector((0.4, 0.9, 0.3)))
+    uv_sphere(mb, U(0, 0.3, 0), 1.0, lambda n: hexc("#2e2a28"), seg=20, rings=16,
+              scale=Vector((0.4, 0.3, 0.9)), rot=Quaternion((1.0, 0.0, 0.0), math.pi / 2))
+    # ヒマワリの種：たての白いすじ（まわりに 6 本）。先は、つんととがる
+    for i, p in enumerate(mb.V):
+        t = clamp01((-p.y / 0.9 + 1.0) / 2.0)
+        mb.V[i] = Vector((p.x * (1.0 - 0.35 * t), p.y - 0.12 * max(0.0, t - 0.8) * 5.0, 0.3 + (p.z - 0.3) * (1.0 - 0.3 * t)))
+    white = hexc("#e8e2d4")
+    for q, ids in enumerate(list(mb.F)):
+        if q % 20 % 4 == 1 and 20 * 2 <= q < 20 * 14:
+            mb.FC[ids] = white
     mb.xform(Matrix.Scale(0.5, 4))   # 本物の大きさ（しゃくとりむしの体長くらい）
     return build(mb, "Hut_Seed", smooth=True)
 
@@ -989,17 +1243,20 @@ def make_seed():
 def make_match():
     mb = MB()
     ubox(mb, (0, 0.22, 0), (0.45, 0.45, 4.4), hexc("#e2c48a"))
-    uv_sphere(mb, U(0, 0.42, 2.3), 0.42, lambda n: hexc("#c03a2e"), seg=8, rings=5)
+    uv_sphere(mb, U(0, 0.42, 2.3), 0.42, lambda n: mixc(hexc("#8e2620"), hexc("#d2463a"), sstep(-0.4, 0.5, n.z)), seg=16, rings=11, scale=Vector((0.95, 1.35, 0.95)))
     mb.xform(Matrix.Scale(0.45, 4))   # 本物の大きさ（しゃくとりむしの体長くらい）
     return build(mb, "Hut_Match", smooth=True)
 
 
 def make_button():
     mb = MB()
-    lathe(mb, [(0.0, 0.0), (1.1, 0.0), (1.2, 0.3), (1.0, 0.45), (0.0, 0.35)], 16, lambda t, a, p: hexc("#c84a5a"))
+    # ふちがもり上がって、まん中がくぼむ。穴は 4 つ、まるく黒い
+    red, lite, hole = hexc("#c84a5a"), hexc("#e27884"), hexc("#4a141e")
+    lathe(mb, [(0.0, 0.0), (1.02, 0.0), (1.2, 0.12), (1.22, 0.3), (1.08, 0.46), (0.9, 0.42), (0.78, 0.33), (0.0, 0.32)], 32,
+          lambda t, a, p: mixc(red, lite, sstep(0.36, 0.46, p.z)), fine=2)
     for k in range(4):
         a = TAU * k / 4 + 0.78
-        uv_sphere(mb, U(math.cos(a) * 0.35, 0.42, math.sin(a) * 0.35), 0.13, lambda n: hexc("#6a1e2a"), seg=5, rings=3)
+        uv_sphere(mb, U(math.cos(a) * 0.32, 0.325, math.sin(a) * 0.32), 0.14, lambda n: hole, seg=12, rings=6, scale=Vector((1, 1, 0.12)))
     mb.xform(Matrix.Scale(0.5, 4))   # 本物の大きさ（しゃくとりむしの体長くらい）
     return build(mb, "Hut_Button", smooth=True)
 
@@ -1040,11 +1297,12 @@ def make_pitcher():
     mb = MB()
     blue, white = hexc("#3a64b0"), hexc("#f2f0ea")
     prof = [(0.0, 0.0), (2.6, 0.0), (2.9, 0.4), (3.3, 3.0), (3.2, 5.6), (2.5, 7.8), (2.4, 8.6), (2.7, 9.2), (2.6, 9.3), (2.2, 9.0), (2.0, 1.0), (0.0, 1.0)]
-    lathe(mb, prof, 28, lambda t, a, p: white if p.z > 8.7 or p.z < 0.25 else mixc(blue, hexc("#5a84d0"), 0.35 * max(0.0, math.cos(a - 0.6))),
-          center=U(0, 0, 0))
+    lathe(mb, prof, 32, lambda t, a, p: white if p.z > 8.7 or p.z < 0.25 else mixc(blue, hexc("#5a84d0"), 0.35 * max(0.0, math.cos(a - 0.6))),
+          center=U(0, 0, 0), fine=2)
     # 注ぎ口（ふちの前に、少しとがる）と、取っ手
     tube(mb, [U(2.2, 8.8, 0), U(3.2, 9.3, 0), U(3.9, 9.6, 0)], [0.5, 0.35, 0.0], 8, lambda t, a, p, d: white)
-    tube(mb, [U(-2.9, 7.8, 0), U(-4.6, 7.4, 0), U(-4.8, 4.6, 0), U(-3.2, 3.0, 0)], [0.45] * 4, 8, lambda t, a, p, d: blue)
+    q, rr = kit.bent([U(-2.4, 8.0, 0), U(-4.0, 8.0, 0), U(-5.0, 6.6, 0), U(-4.7, 4.4, 0), U(-3.1, 2.9, 0)], [0.45] * 5, 4)
+    tube(mb, q, rr, 10, lambda t, a, p, d: blue)
     return build(mb, "Hut_Pitcher", smooth=True)
 
 

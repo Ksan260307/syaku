@@ -88,7 +88,12 @@ namespace Shakutori
             Place(0f);
         }
 
-        void LateUpdate() => Place(Time.deltaTime);
+        void LateUpdate()
+        {
+            // ぼうしをかぶっているあいだは、触角を頭の中へしまう（ぼうしをつきぬけないように）
+            if (body != null) body.antennaHide = Mathf.MoveTowards(body.antennaHide, Hat != null ? 1f : 0f, Time.deltaTime * 6f);
+            Place(Time.deltaTime);
+        }
 
         /// <summary>頭のまん中と向きに合わせて置く（dt はぴょこんげのゆれの時間）。</summary>
         public void Place(float dt)
@@ -130,8 +135,8 @@ namespace Shakutori
             Vector3 n = body.MouthNormal;
             Vector3 up = Vector3.ProjectOnPlane(body.HeadUp, n);
             if (up.sqrMagnitude < 1e-4f) up = body.HeadUp;
-            _mouthGo.transform.SetPositionAndRotation(body.MouthCenter + n * (0.0025f * L), Quaternion.LookRotation(n, up));
-            _mouthGo.transform.localScale = new Vector3(0.012f * L * (0.75f + 0.35f * open), 0.011f * L * open, 1f);
+            _mouthGo.transform.SetPositionAndRotation(body.MouthCenter + n * (0.0045f * L), Quaternion.LookRotation(n, up));
+            _mouthGo.transform.localScale = new Vector3(0.017f * L * (0.75f + 0.35f * open), 0.0155f * L * open, 1f);
         }
 
         /// <summary>口のだ円（+Z を向いた面。まん中ほど暗く、下がわに少し赤い舌）。</summary>
@@ -170,7 +175,7 @@ namespace Shakutori
             if (slot == null || slot.def == null) return;
             if (slot.mr.enabled != show) slot.mr.enabled = show;
             if (!show) return;
-            float L = body.Scale;
+            float L = body.Scale * InchwormBody.HeadScale;
             Quaternion r = rot;
             Vector3 pos = body.HeadCenter;
             if (slot.def.bouncy)

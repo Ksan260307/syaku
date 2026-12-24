@@ -399,6 +399,33 @@ namespace Shakutori
         /// <summary>糸を切る「ぷつん」。</summary>
         public void SilkCut() => Play(silk, 0.32f, 1.9f);
         public void Land() => Play(land, 0.5f);
+        /// <summary>ぴょん（跳ぶ音。ためて跳ぶほど、大きく低く）。</summary>
+        public void Hop(float power)
+        {
+            if (_hop == null) _hop = MakeHop();
+            Play(_hop, Mathf.Lerp(0.3f, 0.5f, power), Mathf.Lerp(1.12f, 0.88f, power) * Random.Range(0.97f, 1.04f));
+        }
+
+        AudioClip _hop;
+
+        /// <summary>跳ぶ音の波形：低い所から高い所へ、すっと上がる、やわらかい音（0.2 秒）。</summary>
+        static AudioClip MakeHop()
+        {
+            const int rate = 22050;
+            int n = rate / 5;
+            var d = new float[n];
+            float ph = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                float u = i / (float)n;
+                ph += 2f * Mathf.PI * Mathf.Lerp(230f, 640f, u * u * (3f - 2f * u)) / rate;
+                float env = Mathf.Clamp01(u / 0.04f) * Mathf.Pow(1f - u, 1.8f);
+                d[i] = (Mathf.Sin(ph) + 0.25f * Mathf.Sin(2f * ph) + 0.08f * Mathf.Sin(3f * ph)) * env * 0.55f;
+            }
+            var c = AudioClip.Create("hop", n, 1, rate, false);
+            c.SetData(d, 0);
+            return c;
+        }
         public void Complete()
         {
             Duck(6f);

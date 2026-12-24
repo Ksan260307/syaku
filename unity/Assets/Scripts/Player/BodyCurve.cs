@@ -194,7 +194,7 @@ namespace Shakutori
             for (int k = 1; k <= K; k++)
             {
                 float u = (k - 0.5f) / K;
-                float th = rise * 1.25f * ShakuMath.SmoothStep(0.3f, 0.58f, u) - rise * nod * ShakuMath.SmoothStep(0.8f, 1f, u);
+                float th = rise * 1.25f * ShakuMath.SmoothStep(0.18f, 0.66f, u) - rise * nod * ShakuMath.SmoothStep(0.8f, 1f, u);
                 float ph = swayAngle * ShakuMath.SmoothStep(0.35f, 1f, u);
                 Vector3 h = X * Mathf.Cos(ph) + Z * Mathf.Sin(ph);
                 Vector3 d = h * Mathf.Cos(th) + U * Mathf.Sin(th);

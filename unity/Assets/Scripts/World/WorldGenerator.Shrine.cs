@@ -107,7 +107,7 @@ namespace Shakutori
 
             // 基壇の前の玉垣（石段とキツネの像の前はあける：像の台座とのあいだに、しゃくとりむしがはさまるすき間ができない）
             foreach (float x in new[] { -20.0f, 20.0f })
-                Place("Shrine_Fence", prop, new Vector3(x, plat - 0.1f, ShrineLayout.PlatformMin.y + 0.35f), Quaternion.identity, 1f, true, true, 220f);
+                Place("Shrine_Fence", prop, new Vector3(x, plat - 0.1f, ShrineLayout.PlatformMin.y + 1.5f), Quaternion.identity, 1f, true, true, 220f);
 
             // お社（南の石段の方を向く）と、さい銭箱。鈴緒を引くと、鈴が鳴る
             {

@@ -44,6 +44,7 @@ namespace Shakutori
         public Material waterfall;     // 滝
         public Material sea;           // 海（沖から波打ちぎわへ、波がよせる）
         public Material creature;      // いきもの
+        public Material creatureBody;  // 首としっぽが曲がる体（Creatures.Bend.cs）
         public Material creatureWing;  // 羽（両面）
         public Material creatureGlow;  // ホタルの光
         public Material warmGlow;      // まきストーブの火・ランプ（山小屋）

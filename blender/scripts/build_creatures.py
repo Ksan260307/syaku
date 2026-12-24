@@ -17,7 +17,8 @@ import sys
 
 import bpy
 import bmesh
-from mathutils import Matrix, Vector, noise
+from mathutils import Euler, Matrix, Vector, noise
+from mathutils.bvhtree import BVHTree
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_forest_kit as kit  # noqa: E402
@@ -37,6 +38,106 @@ def parse_args():
 
 BLACK = hexc("#1c1b22")
 WHITE = hexc("#ffffff")
+
+
+# ---- なめらかな体の線 ----
+# 体の背骨は、少ない点（5〜10 個）で決めている。そのまま輪をつなぐと、横から見た形がかくかくする。
+# 点のあいだを、なめらかな曲線でつなぐ（点の所の太さは、決めたとおり。太さは、はみ出さない）
+def smooth_path(pts, rads, subdiv=3):
+    """pts（背骨）と rads（太さの表の一覧）を、あいだに点を足してなめらかにする。
+    もどり値：(pts, rads, ts)。ts は、もとの点の番号でかぞえた 0..1（色や、でこぼこの関数は、もとの t のまま使える）"""
+    n = len(pts)
+    h = [max(1e-6, (pts[i + 1] - pts[i]).length) for i in range(n - 1)]
+
+    def slopes(vals, limit):
+        s = [(vals[i + 1] - vals[i]) / h[i] for i in range(n - 1)]
+        m = [s[0]]
+        for i in range(1, n - 1):
+            if limit and s[i - 1] * s[i] <= 0.0:
+                m.append(0.0)
+            elif limit:
+                m.append(2.0 * s[i - 1] * s[i] / (s[i - 1] + s[i]))
+            else:
+                m.append((s[i - 1] * h[i] + s[i] * h[i - 1]) / (h[i - 1] + h[i]))
+        m.append(s[-1])
+        return m
+    mp = slopes(pts, False)
+    mr = [slopes(r, True) for r in rads]
+    out, outr, ts = [], [[] for _ in rads], []
+    for i in range(n - 1):
+        pole0 = i == 0 and all(r[0] <= 1e-7 for r in rads) and h[0] < 1.7 * max(r[1] for r in rads)
+        pole1 = i == n - 2 and all(r[-1] <= 1e-7 for r in rads) and h[-1] < 1.7 * max(r[-2] for r in rads)
+        fs = [k / subdiv for k in range(subdiv)]
+        if pole0:
+            fs = [0.0, 0.07, 0.26, 0.58]
+        elif pole1:
+            fs = [0.0, 0.42, 0.74, 0.93]
+        for f in fs:
+            f2, f3 = f * f, f * f * f
+            h00, h10, h01, h11 = 2 * f3 - 3 * f2 + 1, f3 - 2 * f2 + f, -2 * f3 + 3 * f2, f3 - f2
+            out.append(pts[i] * h00 + mp[i] * (h10 * h[i]) + pts[i + 1] * h01 + mp[i + 1] * (h11 * h[i]))
+            ts.append((i + f) / (n - 1))
+            for k, r in enumerate(rads):
+                if pole0 or pole1:
+                    # まるくとじるはし：半球のようにふくらむ（とがった円すいにしない）。となりの太さへ、なめらかにつながる
+                    r1, m1, g = (r[1], mr[k][1], f) if pole0 else (r[-2], -mr[k][-2], 1.0 - f)
+                    e = min(1.0, max(0.0, 1.0 - 2.0 * m1 * h[i] / max(r1, 1e-6)))
+                    outr[k].append(r1 * math.sqrt(max(0.0, g * (1.0 + e) - e * g * g)))
+                else:
+                    outr[k].append(max(0.0, r[i] * h00 + mr[k][i] * h10 * h[i] + r[i + 1] * h01 + mr[k][i + 1] * h11 * h[i]))
+    out.append(pts[-1].copy())
+    ts.append(1.0)
+    for k, r in enumerate(rads):
+        outr[k].append(r[-1])
+    return out, outr, ts
+
+
+_raw_tube = tube
+
+
+def tube(mb, pts, radii, seg, colfn, up_hint=Vector((0, 0, 1)), oval=(1.0, 1.0), rfn=None):
+    """チューブ。体のように太く（まわり 10 角以上）、点が少ない物は、背骨と太さをなめらかにしてから作る"""
+    if seg < 10 or not 4 <= len(pts) <= 14:
+        return _raw_tube(mb, pts, radii, seg, colfn, up_hint=up_hint, oval=oval, rfn=rfn)
+    p2, (r2,), ts = smooth_path(pts, [radii], 3 if seg >= 16 else 2)
+    last = len(p2) - 1
+
+    def at(t):
+        return ts[min(last, max(0, int(round(t * last))))]
+    return _raw_tube(mb, p2, r2, seg, lambda t, a, p, d: colfn(at(t), a, p, d), up_hint=up_hint, oval=oval,
+                     rfn=(lambda t, a: rfn(at(t), a)) if rfn else None)
+
+
+def unloop(P, lo=2):
+    """折れ線（y-z の面）が、曲がりの内がわで自分と交わって輪になった所を、ほどいてなめらかにする。
+    急に曲がる首ののどで、体の輪どうしが交わると、口が大きくさけたような形になる"""
+    n = len(P)
+    P = [p.copy() for p in P]
+
+    def cross(a, b):
+        return a.y * b.z - a.z * b.y
+    i = 0
+    while i < n - 3:
+        for j in range(n - 2, i + lo - 1, -1):
+            a, b, c, d = P[i], P[i + 1], P[j], P[j + 1]
+            r, s = b - a, d - c
+            den = cross(r, s)
+            if abs(den) < 1e-12:
+                continue
+            u, v = cross(c - a, s) / den, cross(c - a, r) / den
+            if 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0:
+                x = a + r * u
+                for k in range(i + 1, j + 1):
+                    P[k] = x.copy()
+                a0, a1 = max(1, i - 3), min(n - 2, j + 4)
+                for _ in range(60):
+                    Q = [(P[k - 1] + P[k + 1]) * 0.5 for k in range(a0, a1 + 1)]
+                    for k in range(a0, a1 + 1):
+                        P[k] = P[k].lerp(Q[k - a0], 0.6)
+                i = j
+                break
+        i += 1
+    return P
 
 
 def seg_body(mb, y0, y1, half_w, half_h, colfn, rings=40, seg=24, prof=None, ridge=0.0, ridge_n=0, z0=0.0, flat=0.35):
@@ -203,10 +304,13 @@ def cute_eye(mb, center, r, look, white=True):
     if white:
         uv_sphere(mb, Vector(center), r, lambda n: WHITE, seg=12, rings=8)
         uv_sphere(mb, Vector(center) + look * r * 0.55, r * 0.62, lambda n: mixc(BLACK, hexc("#2c3a6a"), sstep(0.2, -0.8, n.z)), seg=10, rings=7)
-        uv_sphere(mb, Vector(center) + look * r * 1.05 + Vector((0, 0, r * 0.3)), r * 0.2, lambda n: WHITE, seg=6, rings=4)
+        uv_sphere(mb, Vector(center) + look * r * 1.05 + Vector((0, 0, r * 0.3)), r * 0.24, lambda n: WHITE, seg=8, rings=5)
     else:
-        uv_sphere(mb, Vector(center), r, lambda n: mixc(BLACK, hexc("#2c3a6a"), sstep(0.2, -0.8, n.z)), seg=12, rings=8)
-        uv_sphere(mb, Vector(center) + look * r * 0.8 + Vector((0, 0, r * 0.35)), r * 0.3, lambda n: WHITE, seg=6, rings=4)
+        uv_sphere(mb, Vector(center), r, lambda n: mixc(BLACK, hexc("#31427e"), sstep(0.2, -0.8, n.z)), seg=14, rings=10)
+        uv_sphere(mb, Vector(center) + look * r * 0.76 + Vector((0, 0, r * 0.4)), r * 0.34, lambda n: WHITE, seg=8, rings=5)
+        side = look.cross(Vector((0, 0, 1))) * (1.0 if look.x >= 0 else -1.0)      # 下の小さな光（顔の外がわ）
+        uv_sphere(mb, Vector(center) + look * r * 0.82 + side * (r * 0.28) - Vector((0, 0, r * 0.38)), r * 0.15,
+                  lambda n: hexc("#b9d2f2"), seg=6, rings=4)
 
 
 def _moved(draw, origin):
@@ -290,32 +394,64 @@ def split_legs(maker, name, leg_variant=None, share=False):
 # ---------------------------------------------------------------------------
 # いきもの
 # ---------------------------------------------------------------------------
+def shell_decal(mb, center, scale, axis, ang, color, seg=22, rings=3, lift=1.012):
+    """だ円の球（甲ら）の表面にはる、ふちのくっきりした、まるいもよう。axis = まん中の向き、ang = 大きさ（ラジアン）"""
+    axis = Vector(axis).normalized()
+    u = axis.cross(Vector((0, 1, 0)) if abs(axis.y) < 0.9 else Vector((1, 0, 0))).normalized()
+    v = axis.cross(u).normalized()
+
+    def at(n):
+        return center + Vector((n.x * scale.x, n.y * scale.y, n.z * scale.z)) * lift
+    prev = [mb.v(at(axis), color)]
+    for r in range(1, rings + 1):
+        g = ang * r / rings
+        ring = [mb.v(at(axis * math.cos(g) + (u * math.cos(TAU * j / seg) + v * math.sin(TAU * j / seg)) * math.sin(g)), color) for j in range(seg)]
+        if len(prev) == 1:
+            for j in range(seg):
+                mb.f(prev[0], ring[j], ring[(j + 1) % seg])
+        else:
+            for j in range(seg):
+                mb.f(prev[j], ring[j], ring[(j + 1) % seg], prev[(j + 1) % seg])
+        prev = ring
+
+
 def make_ladybug():
+    """ナナホシテントウ：つやつやの赤い甲らに、7 つのまるい星。白いもようの、くりくりした目の顔"""
     mb = MB()
-    red = hexc("#e8352b")
-    spots = [Vector(v).normalized() for v in ((0.0, 0.62, 0.78), (0.55, 0.25, 0.8), (-0.55, 0.25, 0.8),
-                                              (0.62, -0.35, 0.7), (-0.62, -0.35, 0.7), (0.3, -0.75, 0.6), (-0.3, -0.75, 0.6))]
+    red = hexc("#ea3a2c")
+    spots = (((0.0, 0.66, 0.74), 0.25), ((0.62, 0.22, 0.76), 0.25), ((-0.62, 0.22, 0.76), 0.25),
+             ((0.76, -0.42, 0.52), 0.23), ((-0.76, -0.42, 0.52), 0.23), ((0.32, -0.62, 0.72), 0.23), ((-0.32, -0.62, 0.72), 0.23))
+    c0, sc = Vector((0, -0.02, 0.09)), Vector((0.19, 0.24, 0.15))
 
     def shell(n):
-        if n.z < 0.12:
+        if n.z < 0.02:
             return BLACK
-        if abs(n.x) < 0.035 and n.y < 0.7:
-            return BLACK
-        for s in spots:
-            if (n - s).length < 0.24:
-                return BLACK
-        return mixc(red, hexc("#ff6a4a"), sstep(0.5, 1.0, n.z) * 0.35)
-    uv_sphere(mb, Vector((0, -0.02, 0.09)), 1.0, shell, seg=40, rings=24, scale=Vector((0.19, 0.24, 0.15)))
-    uv_sphere(mb, Vector((0, 0.21, 0.075)), 1.0, lambda n: BLACK if n.y < 0.5 else hexc("#f6f2e6"), seg=18, rings=10, scale=Vector((0.1, 0.07, 0.07)))
+        return mixc(red, hexc("#ff7a52"), sstep(0.45, 1.0, n.z) * 0.4)
+    uv_sphere(mb, c0, 1.0, shell, seg=40, rings=24, scale=sc)
+    for v, g in spots:
+        shell_decal(mb, c0, sc, v, g, BLACK)
+    # せなかのまん中の、羽のさかいめ（前は、まん中の星へつながる）
+    path = [Vector((0, math.sin(g), math.cos(g))) for g in [lerp(-1.45, 0.6, k / 18) for k in range(19)]]
+    ribbon(mb, [c0 + Vector((0, p.y * sc.y, p.z * sc.z)) * 1.006 for p in path], [0.009] * 19, [Vector((1, 0, 0))] * 19,
+           lambda tt, v, p: BLACK, fold=0.0, normal_vecs=path)
+    # 前胸（黒に、左右の白いもよう）と、顔
+    ph, ps = Vector((0, 0.17, 0.085)), Vector((0.135, 0.085, 0.095))
+    uv_sphere(mb, ph, 1.0, lambda n: BLACK, seg=22, rings=14, scale=ps)
     for sx in (-1, 1):
-        cute_eye(mb, (0.042 * sx, 0.265, 0.1), 0.026, (0.3 * sx, 1, 0.1))
-        tube(mb, [Vector((0.03 * sx, 0.27, 0.12)), Vector((0.06 * sx, 0.32, 0.16)), Vector((0.08 * sx, 0.36, 0.16))], [0.006, 0.005, 0.0], 5,
+        shell_decal(mb, ph, ps, (0.72 * sx, 0.45, 0.42), 0.42, hexc("#f8f4e8"))
+    uv_sphere(mb, Vector((0, 0.235, 0.075)), 1.0, lambda n: hexc("#26201e"), seg=20, rings=12, scale=Vector((0.092, 0.062, 0.066)))
+    uv_sphere(mb, Vector((0, 0.268, 0.052)), 1.0, lambda n: hexc("#f2dcc0"), seg=14, rings=8, scale=Vector((0.05, 0.036, 0.028)))   # 口もと
+    for sx in (-1, 1):
+        cute_eye(mb, (0.046 * sx, 0.268, 0.094), 0.031, (0.25 * sx, 1, 0.05))
+        # 触角は、頭のてっぺんの外がわから（目の上にかぶると、おこった眉に見える）
+        tube(mb, [Vector((0.05 * sx, 0.228, 0.13)), Vector((0.072 * sx, 0.262, 0.168)), Vector((0.1 * sx, 0.3, 0.178))], [0.007, 0.006, 0.005], 6,
              lambda t, a, p, d: BLACK)
+        uv_sphere(mb, Vector((0.102 * sx, 0.303, 0.178)), 0.011, lambda n: BLACK, seg=8, rings=5)
     roots = []
     for k, y in enumerate((0.12, 0.0, -0.12)):
         for sx in (-1, 1):
             roots.append(((0.09 * sx, y, 0.04), (0.17 * sx, y + 0.02, 0.05), (0.21 * sx, y + 0.03 * (1 - k), 0.0)))
-    legs(mb, roots, BLACK, radius=0.012)
+    legs(mb, roots, BLACK, radius=0.013)
     return build(mb, "Ladybug")
 
 
@@ -562,29 +698,32 @@ def make_frog():
     pad = hexc("#b8e48a")
 
     # 体：おしりから鼻先まで、ひとつながり（すわると頭が少し高い）
-    spine = [(-0.44, 0.2), (-0.36, 0.24), (-0.22, 0.29), (-0.04, 0.33), (0.14, 0.36), (0.3, 0.37), (0.42, 0.355), (0.51, 0.33), (0.57, 0.3)]
-    rx = [0.12, 0.25, 0.35, 0.4, 0.4, 0.39, 0.36, 0.3, 0.17]
-    rz = [0.1, 0.17, 0.24, 0.29, 0.29, 0.25, 0.2, 0.15, 0.09]
+    spine = [(-0.44, 0.2), (-0.36, 0.24), (-0.22, 0.29), (-0.04, 0.33), (0.14, 0.36), (0.3, 0.37), (0.42, 0.36), (0.51, 0.345), (0.575, 0.335)]
+    rx = [0.12, 0.25, 0.35, 0.4, 0.4, 0.39, 0.365, 0.31, 0.2]
+    rz = [0.1, 0.17, 0.24, 0.29, 0.29, 0.255, 0.215, 0.17, 0.11]
     pts = [Vector((0, y, z)) for y, z in spine]
 
     def col(p, n, t):
         c = mixc(green, dark, sstep(0.4, 1.0, n.z) * 0.3)
         c = mixc(c, hexc("#a6e070"), 0.25 * sstep(0.2, -0.3, n.z))
-        # 鼻先から目の下を通って、肩までの茶色のすじ（体の横）
-        band = 0.32 - 0.25 * sstep(0.5, 1.0, t)
-        if t > 0.48 and abs(n.x) > 0.55 and abs(n.z - band) < 0.11:
-            c = mixc(c, stripe, 0.85 * sstep(0.48, 0.58, t))
-        # 口のすじ
-        if t > 0.55 and n.z < -0.05 and abs(n.z + 0.12) < 0.04 and n.y > -0.3:
-            c = hexc("#3a5a2a")
         return mixc(c, belly, sstep(-0.15, -0.55, n.z))
-    loft(mb, pts, rx, rz, col, seg=30)
+    rings = loft(mb, pts, rx, rz, col, seg=30, nose=0.55)
+    m = len(rings) - 1
+    # 口：ほおからほおまで、鼻先をまわる、大きなにっこり
+    skin_line(mb, [(math.sin(g), math.cos(g), -0.15 + 0.2 * (abs(g) / 1.35) ** 2.2) for g in [lerp(-1.35, 1.35, k / 24) for k in range(25)]],
+              0.0085, hexc("#2f4d26"), (0, 0.22, 0.36))
+    for sx in (-1, 1):
+        def side(a, sx=sx):
+            return a if sx > 0 else math.pi - a
+        # 目の下から、肩までの茶色のすじ（体の横。まるく終わる）
+        loft_band(mb, rings, int(m * 0.36), int(m * 0.8), lambda u: side(lerp(0.28, 0.42, u)),
+                  lambda u: 0.13 * math.sqrt(max(0.0, 1.0 - (1.0 - u) ** 6)) * lerp(1.0, 0.45, u), stripe)
     for sx in (-1, 1):
         # 目：頭の上にもり上がる
         uv_sphere(mb, Vector((0.2 * sx, 0.36, 0.55)), 0.11, lambda n: mixc(green, dark, 0.2), seg=16, rings=10)
         cute_eye(mb, (0.215 * sx, 0.41, 0.6), 0.078, (0.35 * sx, 1, 0.15))
-        uv_sphere(mb, Vector((0.28 * sx, 0.48, 0.42)), 0.045, lambda n: hexc("#ffb3b3"), seg=8, rings=5, scale=Vector((0.6, 0.3, 0.5)))   # ほっぺ
-        uv_sphere(mb, Vector((0.06 * sx, 0.6, 0.36)), 0.012, lambda n: hexc("#2a3a1a"), seg=6, rings=4)   # 鼻のあな
+        uv_sphere(mb, Vector((0.285 * sx, 0.475, 0.385)), 0.05, lambda n: hexc("#ff9f9f"), seg=10, rings=6, scale=Vector((0.6, 0.5, 0.5)))   # ほっぺ
+        uv_sphere(mb, Vector((0.06 * sx, 0.612, 0.4)), 0.012, lambda n: hexc("#2a3a1a"), seg=6, rings=4)   # 鼻のあな
 
         # 前足：うで → 手首 → 4 本の指と吸盤
         sh = Vector((0.24 * sx, 0.27, 0.22))
@@ -745,6 +884,10 @@ def make_grasshopper():
         return mixc(c, hexc("#c9e68a"), sstep(-0.2, -0.7, math.sin(a)))
     seg_body(mb, -0.95, 0.42, 0.12, 0.15, body, rings=40, seg=20, z0=0.22,
              prof=lambda t: (math.sin(math.pi * t) ** 0.35, math.sin(math.pi * min(1.0, t * 1.1)) ** 0.45), flat=0.6)
+    # 前胸：くらのような形で、体と頭をつなぐ（背中のまん中に、うすい線）
+    uv_sphere(mb, Vector((0, 0.28, 0.255)), 1.0,
+              lambda n: mixc(mixc(green, hexc("#9ad064"), sstep(0.2, -0.5, n.z)), tan, sstep(0.16, 0.06, abs(n.x)) * sstep(0.3, 0.6, n.z)),
+              seg=20, rings=12, scale=Vector((0.128, 0.21, 0.155)))
     uv_sphere(mb, Vector((0, 0.52, 0.3)), 1.0, lambda n: mixc(green, hexc("#9ad064"), sstep(-0.5, 0.5, n.y)), seg=16, rings=10,
               scale=Vector((0.11, 0.16, 0.13)))
     for sx in (-1, 1):
@@ -1088,50 +1231,100 @@ def make_anthill():
     return build(mb, "AntHill")
 
 
-def loft(mb, pts, rx, rz, colfn, seg=24, cap0=True, cap1=True):
-    """背骨 pts にそって、だ円の輪（横 rx・たて rz）をつないだ、なめらかな体。colfn(p, n, t) -> 色。
-    はしは、とがった極でとじる"""
+def loft(mb, pts, rx, rz, colfn, seg=24, cap0=True, cap1=True, subdiv=3, nose=0.75):
+    """背骨 pts（左右対称の面 x = 0 にある）にそって、だ円の輪（横 rx・たて rz）をつないだ、なめらかな体。
+    colfn(p, n, t) -> 色。はしは、まるくとじる（nose = 前のはしの出っぱり。小さいほど平ら）"""
+    pts, (rx, rz), ts = smooth_path(pts, [rx, rz], subdiv)
     n = len(pts)
     start = len(mb.F)
+    side = Vector((1, 0, 0))
+    tng = [(pts[min(i + 1, n - 1)] - pts[max(i - 1, 0)]).normalized() for i in range(n)]
+    # せなかの線と、おなかの線。曲がりの内がわ（首をおこした鳥の、のどなど）で交わる所は、ほどく
+    top = unloop([pts[i] + side.cross(tng[i]).normalized() * rz[i] for i in range(n)])
+    bot = unloop([pts[i] - side.cross(tng[i]).normalized() * rz[i] for i in range(n)])
     rings = []
-    for i in range(n):
-        p = pts[i]
-        tng = (pts[min(i + 1, n - 1)] - pts[max(i - 1, 0)]).normalized()
-        # 背骨は左右対称の面（x = 0）にあるので、横の向きはいつも x（首が真上を向いても、輪がねじれない）
-        side = Vector((1, 0, 0)) - tng * tng.x
-        side.normalize()
-        # 輪の向きは、背骨にそって、つながったまま回す（背骨がうしろへもどる所でも、うら返さない。うら返すと首が折れて見える）
-        upv = side.cross(tng).normalized()
-        t = i / (n - 1)
+
+    def ring_at(c, up, w, hh, t):
         ring = []
         for j in range(seg):
-            ang = TAU * j / seg
-            nrm = (side * math.cos(ang) * rz[i] + upv * math.sin(ang) * rx[i])
-            q = p + side * math.cos(ang) * rx[i] + upv * math.sin(ang) * rz[i]
-            nn = (side * math.cos(ang) / max(rx[i], 1e-4) + upv * math.sin(ang) / max(rz[i], 1e-4)).normalized()
+            ca, sa = math.cos(TAU * j / seg), math.sin(TAU * j / seg)
+            q = c + side * (ca * w) + up * (sa * hh)
+            nn = (side * (ca / max(w, 1e-4)) + up * (sa / max(hh, 1e-4))).normalized()
             ring.append(mb.v(q, colfn(q, nn, t)))
-        rings.append(ring)
-    for i in range(n - 1):
-        A, B = rings[i], rings[i + 1]
-        for j in range(seg):
-            k = (j + 1) % seg
-            mb.f(A[j], A[k], B[k], B[j])
-    for idx, cap in ((0, cap0), (n - 1, cap1)):
-        if not cap:
-            continue
-        tng = (pts[min(idx + 1, n - 1)] - pts[max(idx - 1, 0)]).normalized() * (1 if idx else -1)
-        tip = mb.v(pts[idx] + tng * min(rx[idx], rz[idx]) * 0.6, colfn(pts[idx], tng, idx / (n - 1)))
-        ring = rings[idx]
-        for j in range(seg):
-            k = (j + 1) % seg
-            if idx == 0:
-                mb.f(ring[k], ring[j], tip)
-            else:
-                mb.f(ring[j], ring[k], tip)
+        return ring
+
+    def cap(i, sgn):
+        """はしの、まるいふた（輪 2 つと、極）"""
+        c, up = (top[i] + bot[i]) * 0.5, (top[i] - bot[i])
+        hh = up.length * 0.5
+        up.normalize()
+        d = tng[i] * sgn
+        ln = min(rx[i], hh) * (nose if sgn > 0 else 0.75)
+        out = [ring_at(c + d * (math.sin(g) * ln), up, rx[i] * math.cos(g), hh * math.cos(g), ts[i]) for g in (0.5, 1.0)]
+        tip = c + d * ln
+        out.append([mb.v(tip, colfn(tip, d, ts[i]))])
+        return out
+    if cap0:
+        rings += list(reversed(cap(0, -1)))
+    for i in range(n):
+        up = top[i] - bot[i]
+        hh = up.length * 0.5
+        rings.append(ring_at((top[i] + bot[i]) * 0.5, up.normalized(), rx[i], hh, ts[i]))
+    if cap1:
+        rings += cap(n - 1, 1)
+    connect_rings(mb, rings)
     # 面は外向きに（この順でつなぐと内向きになるので、裏返す。内向きのままだと、ゲームでは体が黒く見える）
     for f in range(start, len(mb.F)):
         mb.F[f] = tuple(reversed(mb.F[f]))
     return rings
+
+
+def loft_band(mb, rings, i0, i1, angle, half, color, lift=0.004, across=3):
+    """loft でできた体の表面にそう、ふちのくっきりした帯（もよう・口のすじ）。rings は loft のもどり値。
+    i0〜i1 番の輪にそって、輪のまわりの角度 angle(u)（0 = 右の横、+ = 上）、角度のはば half(u) の所にはる（u = 0..1）"""
+    def at(ring, a):
+        n = len(ring)
+        if n == 1:
+            return mb.V[ring[0]].copy()
+        f = (a % TAU) / TAU * n
+        j = int(f) % n
+        return Vector(mb.V[ring[j]]).lerp(Vector(mb.V[ring[(j + 1) % n]]), f - int(f))
+    rows = []
+    for i in range(i0, i1 + 1):
+        u = (i - i0) / max(1, i1 - i0)
+        ring = rings[i]
+        c = sum((Vector(mb.V[k]) for k in ring), Vector((0, 0, 0))) / len(ring)
+        row = []
+        for k in range(across + 1):
+            p = at(ring, angle(u) + half(u) * (k / across * 2 - 1))
+            d = p - c
+            d = d.normalized() if d.length > 1e-6 else Vector((0, 1, 0))
+            row.append(p + d * lift + Vector((0, lift * 0.6, 0)))
+        rows.append([mb.v(p, color) for p in row])
+    right = math.cos(angle(0.5)) > 0
+    for A, B in zip(rows, rows[1:]):
+        for k in range(across):
+            q = (A[k], A[k + 1], B[k + 1], B[k])
+            mb.f(*(reversed(q) if right else q))
+
+
+def skin_line(mb, pts, radius, color, origin, seg=6, sink=0.35):
+    """いまの体の表面に、線（口・まぶた など）をかく。pts は origin から見た向き。表面に当たった所へ、少しうめて置く"""
+    tree = BVHTree.FromPolygons([Vector(v) for v in mb.V], [tuple(f) for f in mb.F])
+    path = []
+    for d in pts:
+        d = Vector(d).normalized()
+        hits, o = None, Vector(origin)
+        for _ in range(8):                                  # いちばん外の面まで進む
+            loc, nrm, idx, dist = tree.ray_cast(o, d)
+            if loc is None:
+                break
+            hits, o = loc, loc + d * 1e-4
+        if hits is not None:
+            path.append(hits - d * radius * sink)
+    n = len(path)
+    if n >= 3:
+        tube(mb, path, [0.0 if i in (0, n - 1) else radius for i in range(n)], seg, lambda t, a, p, dd: color)
 
 
 def bird_style(crow):
@@ -1179,10 +1372,10 @@ BIRD_SPINES = {
              [0.058, 0.1, 0.14, 0.15, 0.138, 0.1, 0.088, 0.1, 0.104, 0.088, 0.05],
              [0.05, 0.094, 0.135, 0.145, 0.132, 0.095, 0.086, 0.098, 0.1, 0.084, 0.047]),
     # シマエナガ：首のない、まるい雪玉のような体（頭と胴がひとつながり）に、小さなくちばしと長い尾
-    "enaga": ([(-0.2, 0.36), (-0.14, 0.33), (-0.06, 0.31), (0.02, 0.31), (0.09, 0.335), (0.135, 0.375), (0.16, 0.42),
-               (0.18, 0.46), (0.2, 0.48), (0.228, 0.48), (0.25, 0.47)],
-              [0.07, 0.14, 0.185, 0.2, 0.195, 0.18, 0.168, 0.16, 0.152, 0.13, 0.07],
-              [0.06, 0.13, 0.18, 0.19, 0.185, 0.17, 0.158, 0.15, 0.142, 0.12, 0.065]),
+    "enaga": ([(-0.21, 0.36), (-0.16, 0.34), (-0.1, 0.33), (-0.03, 0.335), (0.035, 0.35), (0.09, 0.37), (0.135, 0.39),
+               (0.17, 0.408), (0.2, 0.424), (0.224, 0.436), (0.243, 0.446)],
+              [0.06, 0.125, 0.17, 0.196, 0.204, 0.2, 0.186, 0.164, 0.136, 0.102, 0.06],
+              [0.055, 0.12, 0.166, 0.192, 0.2, 0.195, 0.18, 0.158, 0.131, 0.098, 0.058]),
     # ヨーロッパコマドリ：まるくふくらんだ胸の、ころんとした体
     "robin": ([(-0.22, 0.36), (-0.16, 0.33), (-0.07, 0.30), (0.03, 0.31), (0.12, 0.36), (0.175, 0.43), (0.205, 0.49),
                (0.23, 0.535), (0.265, 0.555), (0.30, 0.55), (0.325, 0.535)],
@@ -1264,13 +1457,17 @@ def make_bird_body(name, L, crow):
             return c
         if style == "tsubame":
             rel = p - head_c
-            if t > 0.62:
-                # おでこと、のどは赤茶色。頭のてっぺんと目のまわりは、光る紺色
-                if (n.y > 0.55 and n.z > -0.1 and rel.y > 0.02) or (n.z < -0.2 and n.y > -0.3):
+            if t > 0.5:
+                # おでこと、のどは赤茶色（のどの下に、胸の紺の帯）。頭のてっぺんと目のまわりは、光る紺色
+                if p.y > 0.13 + 0.55 * max(0.0, 0.4 - p.z) and p.z < 0.408 + 0.25 * max(0.0, p.y - 0.24):
+                    if p.z > 0.338:
+                        return hexc("#b5432c")
+                    if p.z > 0.305:
+                        return hexc("#1c2850")
+                    return belly
+                if p.y > 0.3 and p.z > 0.425:
                     return hexc("#b5432c")
                 return mixc(back, hexc("#3a4a8a"), sstep(0.2, 0.9, n.z) * 0.6)
-            if t > 0.5 and n.y > 0.0 and n.z < -0.1:
-                return hexc("#b5432c") if t > 0.56 else hexc("#1c2850")   # のどの赤と、胸の紺の帯
             if n.z < -0.2:
                 return belly                                              # 白いおなか
             return mixc(back, hexc("#3a4a8a"), sstep(0.3, 0.9, n.z) * 0.55 + 0.1 * math.sin(p.y * 40))
@@ -1287,17 +1484,20 @@ def make_bird_body(name, L, crow):
         if style == "robin":
             orange = hexc("#e2662c")
             grey = hexc("#a2a8ae")
-            if t > 0.62:
-                # 顔（おでこ・ほお・のど）は、だいだい色。頭のてっぺんとうしろは、オリーブ茶色。さかいめに、灰色のふち
-                if (n.y > 0.15 and n.z < 0.45) or n.z < -0.35:
+            if t > 0.3 and p.z > 0.24:
+                # 顔（おでこ・ほお・のど）から、むねまで、だいだい色。まわりに、灰色のふち
+                edge = ((0.24, 0.30), (0.29, 0.165), (0.36, 0.115), (0.45, 0.145), (0.52, 0.2), (0.575, 0.255), (0.615, 0.285), (0.65, 0.36))
+                yb = edge[-1][1]
+                for (z0, y0), (z1, y1) in zip(edge, edge[1:]):
+                    if z0 <= p.z <= z1:
+                        yb = lerp(y0, y1, (p.z - z0) / (z1 - z0))
+                k = p.y - yb
+                if k > -0.008:
                     return orange
-                if n.y > -0.1 and n.z < 0.62:
-                    return grey
+                if k > -0.045 and p.z > 0.32:
+                    return mixc(grey, back, sstep(-0.02, -0.045, k))
+            if t > 0.62:
                 return back
-            if t > 0.3 and n.y > -0.15 and -0.6 < n.z < 0.25:
-                return orange                                                     # だいだい色の、むね
-            if t > 0.3 and n.y > -0.35 and 0.25 <= n.z < 0.42 and abs(n.x) > 0.4:
-                return grey                                                       # むねと、せなかのさかいの、灰色
             if n.z < -0.3:
                 return belly                                                      # 白いおなか
             return mixc(back, hexc("#6a5c3e"), 0.3 * (0.5 + 0.5 * noise.noise(p * 40)))
@@ -1330,10 +1530,10 @@ def make_bird_body(name, L, crow):
         if n.z > 0.25 and abs(math.sin(p.x * 30 + p.y * 9)) > 0.8:
             c = hexc("#3e2618")   # 背中のしま
         return c
-    loft(mb, pts, w, h, col, seg=28)
+    rings = loft(mb, pts, w, h, col, seg=28, nose=0.22 if style == "enaga" else 0.75)
     # くちばし
     beak_col = hexc(pal["beak"])
-    base = pts[-1] + Vector((0, -0.015, -0.005))
+    base = Vector(mb.V[rings[-1][0]]) + Vector((0, -0.016, -0.003))      # 顔のいちばん前から（顔の中にうもれない）
     if style == "flamingo":
         # 太く、途中で下へ曲がる。先は黒い
         tip = base + Vector((0, 0.06, -0.09))
@@ -1352,13 +1552,22 @@ def make_bird_body(name, L, crow):
             uv_sphere(mb, base + Vector((0, blen * 0.74, -0.012)), 0.011, lambda n: hexc("#1b1b1f"), seg=8, rings=5)
     # 目
     er = {"crow": 0.026, "sparrow": 0.03, "pigeon": 0.014, "flamingo": 0.018, "raichou": 0.019, "tsubame": 0.024, "gull": 0.022,
-          "enaga": 0.022, "robin": 0.033}[style]
+          "enaga": 0.025, "robin": 0.033}[style]
     ex = {"crow": 0.095, "sparrow": 0.095, "pigeon": 0.07, "flamingo": 0.045, "raichou": 0.08, "tsubame": 0.085, "gull": 0.088,
           "enaga": 0.098, "robin": 0.094}[style]
     for sx in (-1, 1):
         if style == "pigeon":
-            uv_sphere(mb, head_c + Vector((ex * sx * 0.97, 0.034, 0.022)), er * 1.35, lambda n: hexc("#e8762e"), seg=10, rings=6)   # だいだい色の目
-        cute_eye(mb, head_c + Vector((ex * sx, 0.035 if style != "flamingo" else 0.02, 0.022)), er, (0.75 * sx, 0.7, 0.1), white=False)
+            uv_sphere(mb, head_c + Vector((ex * sx * 0.97, 0.034, 0.022)), er * 1.4, lambda n: hexc("#e8762e"), seg=12, rings=8)   # だいだい色の目
+        eye = head_c + Vector((ex * sx, 0.035 if style != "flamingo" else 0.02, 0.022))
+        if style == "pigeon":
+            eye += Vector((0.95 * sx, 0.3, 0.05)) * (er * 0.75)
+        if style == "enaga":
+            # 顔の前の面に、はなれた小さな目（表面の上にのせる）
+            face = [Vector(mb.V[k]) for r in rings for k in r if mb.V[k][1] > 0.12]
+            eye = min(face, key=lambda q: (q.x - 0.086 * sx) ** 2 + (q.z - 0.468) ** 2) * 1.0
+            cute_eye(mb, eye, er, (0.35 * sx, 1.0, 0.15), white=False)
+            continue
+        cute_eye(mb, eye, er, (0.75 * sx, 0.7, 0.1), white=False)
     # 尾羽：羽を 1 枚ずつ、扇に重ねる
     nfe = 7
     tl = {"crow": 0.3, "sparrow": 0.24, "pigeon": 0.26, "flamingo": 0.12, "raichou": 0.13, "tsubame": 0.2, "gull": 0.24, "enaga": 0.6, "robin": 0.21}[style]
@@ -1907,7 +2116,7 @@ def make_tokage():
         return mixc(brown, hexc("#5a4434"), sstep(0.0, 0.8, up) * 0.4)
     tube(mb, pts, radii, 26, col, oval=(1.25, 0.75))
     for sx in (-1, 1):
-        cute_eye(mb, (0.11 * sx, 0.9, 0.29), 0.04, (0.7 * sx, 0.6, 0.15), white=False)
+        cute_eye(mb, (0.115 * sx, 0.9, 0.285), 0.055, (0.7 * sx, 0.6, 0.15), white=False)
     # 口のまわり（にっこり）
     tube(mb, [Vector((-0.07, 1.05, 0.18)), Vector((0, 1.09, 0.17)), Vector((0.07, 1.05, 0.18))], [0.01, 0.01, 0.01], 4, lambda t, a, p, d: hexc("#2a1e16"))
     roots = []
@@ -2450,6 +2659,43 @@ def write_rig(path):
     print("wrote", path)
 
 
+# 触角や脚がとても長い虫：全部を入れると体が豆つぶになるので、体が見える大きさにして、先は枠の外へ
+PORTRAIT_LONG = {"kamikiri", "kirigirisu", "korogi", "suzumushi", "zatoumushi", "waterstrider", "gengorou", "minomushi", "mukade"}
+
+
+def fit_portrait(cam, me, d, fill):
+    """カメラを d の向きに置き、形がちょうど枠に入る所まで寄せる。fill = 1 は全部、0 は面積の多い所（体）だけが入る大きさ"""
+    q = (-d).to_track_quat("-Z", "Y")
+    inv = q.to_matrix().transposed()
+    pts, area = [], []
+    for p in me.polygons:
+        pts.append(inv @ p.center)
+        area.append(p.area)
+    vs = [inv @ v.co for v in me.vertices]
+    full = [(min(v[i] for v in vs), max(v[i] for v in vs)) for i in (0, 1)]
+    total = sum(area)
+    mass = []
+    for i in (0, 1):
+        acc, lo, hi = 0.0, None, None
+        for x, w in sorted((p[i], w) for p, w in zip(pts, area)):
+            acc += w
+            if lo is None and acc > total * 0.03:
+                lo = x
+            if hi is None and acc > total * 0.97:
+                hi = x
+        mass.append((lo, hi))
+    box = [(lerp(m[0], f[0], fill), lerp(m[1], f[1], fill)) for m, f in zip(mass, full)]
+    size = max(box[0][1] - box[0][0], box[1][1] - box[1][0])
+    zmax = max(v.z for v in vs)
+    zmin = min(v.z for v in vs)
+    dist = size * 0.5 / 0.86 / (cam.data.sensor_width * 0.5 / cam.data.lens) + (zmax - zmin) * 0.25
+    c = q @ Vector(((box[0][0] + box[0][1]) / 2, (box[1][0] + box[1][1]) / 2, (zmax + zmin) / 2))
+    cam.location = c + d * dist
+    cam.rotation_euler = q.to_euler()
+    cam.data.clip_start = dist * 0.01
+    cam.data.clip_end = dist * 20
+
+
 def render_portraits(objs, out_dir):
     os.makedirs(out_dir, exist_ok=True)
     scene = bpy.context.scene
@@ -2470,30 +2716,42 @@ def render_portraits(objs, out_dir):
     scene.collection.objects.link(cam)
     scene.camera = cam
     cam_data.lens = 70
+    scene.view_settings.exposure = 0.45           # ゲームの中の、あかるい色に合わせる
     for cid, names in CREATURES:
         names = list(names) + portrait_leg_names(objs, cid)
         if cid == "grasshopper":
             names += ["Grasshopper_Hind_R", "Grasshopper_Hind_L"]
+        bpy.context.view_layer.update()
+        bm = bmesh.new()
+        for nm in names:
+            o = objs.get(nm)
+            if o is None or o.type != "MESH":
+                continue
+            me = o.data.copy()
+            me.transform(o.matrix_world)
+            if o.matrix_world.determinant() < 0:
+                me.flip_normals()
+            bm.from_mesh(me)
+            bpy.data.meshes.remove(me)
+        whole = bpy.data.meshes.new("Portrait_" + cid)
+        bm.to_mesh(whole)
+        bm.free()
+        if len(whole.color_attributes):
+            whole.color_attributes.active_color_index = 0
+            whole.color_attributes.render_color_index = 0
+        one = bpy.data.objects.new("Portrait_" + cid, whole)
+        scene.collection.objects.link(one)
         for o in scene.objects:
             if o.type == "MESH":
-                o.hide_render = o.name not in names
-        parts = [objs[n] for n in names if n in objs]
-        pts = []
-        for o in parts:
-            for c in o.bound_box:
-                pts.append(o.matrix_world @ Vector(c))
-        mn = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts)))
-        mx = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
-        center = (mn + mx) / 2
-        size = (mx - mn).length
+                o.hide_render = o is not one
         d = Vector((0.9, 1.25, 0.75)).normalized()
-        cam.location = center + d * size * (2.0 if cid == "flamingo" else 1.55)
-        cam.rotation_euler = (center - cam.location).to_track_quat("-Z", "Y").to_euler()
-        cam_data.clip_start = size * 0.01
-        cam_data.clip_end = size * 20
+        fit_portrait(cam, whole, d, 0.3 if cid in PORTRAIT_LONG else 1.0)
         scene.render.filepath = os.path.join(out_dir, cid + ".png")
         bpy.ops.render.render(write_still=True)
+        bpy.data.objects.remove(one)
+        bpy.data.meshes.remove(whole)
         print("portrait", cid)
+    scene.view_settings.exposure = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -2646,12 +2904,15 @@ def make_okera():
         a0 = Vector((0.04 * sx, 0.52, 0.24))
         tube(mb, [a0, a0 + Vector((0.08 * sx, 0.15, 0.04)), a0 + Vector((0.18 * sx, 0.28, 0.02))], [0.008, 0.006, 0.0], 4,
              lambda t, a, p, d: hexc("#3a2818"))
-        # 前足のシャベル（ぎざぎざのつめ）
-        c = Vector((0.2 * sx, 0.42, 0.1))
-        uv_sphere(mb, c, 1.0, lambda n: hexc("#5a3a22"), seg=10, rings=6, scale=Vector((0.06, 0.1, 0.08)))
+        # 前足のシャベル：胸から、太いうで → 平たく大きな手 → 前へならんだ、ぎざぎざのつめ（ひとつながり）
+        c = Vector((0.215 * sx, 0.44, 0.105))
+        tube(mb, [Vector((0.1 * sx, 0.27, 0.17)), Vector((0.19 * sx, 0.33, 0.14)), c], [0.06, 0.07, 0.055], 10, lambda t, a, p, d: hexc("#5a3a22"))
+        uv_sphere(mb, c, 1.0, lambda n: mixc(hexc("#5a3a22"), light, sstep(0.3, 1.0, n.z) * 0.35), seg=14, rings=9, scale=Vector((0.055, 0.115, 0.1)))
         for k in range(4):
-            q = c + Vector((0.04 * sx, 0.04 + 0.025 * k, -0.06))
-            tube(mb, [q, q + Vector((0.06 * sx, 0.03, -0.04))], [0.018, 0.0], 4, lambda t, a, p, d: hexc("#2a1a10"))
+            g = -0.75 + 0.5 * k                                    # 手の前のふちに、扇にならぶ
+            q = c + Vector((0.012 * sx, 0.115 * math.cos(g) * 0.8, 0.1 * math.sin(g) * 0.85))
+            tube(mb, [q, q + Vector((0.012 * sx, 0.055 * math.cos(g) + 0.012, 0.05 * math.sin(g) - 0.012))], [0.024, 0.0], 6,
+                 lambda t, a, p, d: mixc(hexc("#3a2414"), hexc("#15100c"), t))
         # 尾（2 本）
         tube(mb, [Vector((0.04 * sx, -0.6, 0.2)), Vector((0.1 * sx, -0.85, 0.24))], [0.012, 0.0], 4, lambda t, a, p, d: brown)
     roots = []
@@ -2755,8 +3016,9 @@ def make_hanakamakiri():
         return mixc(mixc(white, pink, sstep(0.3, 1.0, t)), deep, sstep(0.75, 1.0, math.sin(a)) * 0.2)
     seg_body(mb, -0.85, 0.0, 0.2, 0.13, body, rings=30, seg=20, z0=0.28,
              prof=lambda t: (math.sin(math.pi * min(1.0, t * 0.95 + 0.1)) ** 0.45, math.sin(math.pi * t) ** 0.55), flat=0.6)
-    neck = [Vector((0, -0.04, 0.32)), Vector((0, 0.12, 0.38)), Vector((0, 0.28, 0.44))]
-    tube(mb, neck, [0.06, 0.05, 0.045], 10, lambda t, a, p, d: mixc(white, pink, 0.4))
+    # 首は、頭の中まで入れる（頭との間に、すき間ができないように）
+    neck = [Vector((0, -0.04, 0.32)), Vector((0, 0.12, 0.38)), Vector((0, 0.27, 0.44)), Vector((0, 0.36, 0.475))]
+    tube(mb, neck, [0.06, 0.05, 0.043, 0.04], 10, lambda t, a, p, d: mixc(white, pink, 0.4))
     uv_sphere(mb, Vector((0, 0.36, 0.48)), 1.0, lambda n: white, seg=16, rings=10, scale=Vector((0.1, 0.06, 0.075)))
     for sx in (-1, 1):
         uv_sphere(mb, Vector((0.09 * sx, 0.37, 0.52)), 0.04, lambda n: mixc(pink, deep, 0.3), seg=12, rings=8)
@@ -2821,13 +3083,25 @@ def make_kameleon():
     radii = [0.25, 0.42, 0.5, 0.48, 0.38, 0.3, 0.0]
 
     def col(t, a, p, d):
-        band = math.sin(p.y * 7.0)
-        c = green if band < 0.3 else (yellow if band < 0.8 else blue)
+        band = math.sin(p.y * 7.0 + 1.4 * p.z)                        # ななめの、しま
+        c = mixc(green, yellow, sstep(0.25, 0.45, band))
+        c = mixc(c, blue, sstep(0.75, 0.9, band))
+        c = mixc(c, scalec(green, 0.8), 0.35 * sstep(-0.2, -0.8, math.sin(p.y * 7.0 + 1.4 * p.z)))
         return mixc(c, hexc("#d8f0a0"), sstep(-0.3, -0.8, d.z) * 0.6)
-    tube(mb, pts, radii, 18, col, oval=(0.7, 1.15))
-    # とさか（頭の上の高いかぶと）
-    tube(mb, [Vector((0, 0.95, 1.1)), Vector((0, 0.85, 1.55)), Vector((0, 0.7, 1.75))], [0.2, 0.12, 0.0], 10,
-         lambda t, a, p, d: mixc(green, yellow, t * 0.6), oval=(0.5, 1.0))
+    # 体は、葉のように、たてに平たい（横にひろげない）
+    tube(mb, pts, radii, 24, col, oval=(1.12, 0.74))
+    # とさか（頭のうしろへ、まるく高くのびる「かぶと」。頭とひとつながりの、うすい板）
+    uv_sphere(mb, Vector((0, 0.86, 1.22)), 1.0, lambda n: mixc(mixc(green, yellow, 0.25 + 0.5 * sstep(0.0, 1.0, n.z)), blue, 0.5 * sstep(0.75, 1.0, n.z)),
+              seg=20, rings=14, scale=Vector((0.12, 0.27, 0.47)), rot=Euler((0.42, 0.0, 0.0)))
+    # せなかの、小さなとげのならび
+    for k in range(11):
+        u = k / 10
+        q = Vector((0, lerp(-0.85, 0.55, u), 1.28 + 0.25 * math.sin(math.pi * lerp(0.12, 0.8, u))))
+        tube(mb, [q - Vector((0, 0, 0.06)), q + Vector((0, -0.03, 0.09))], [0.055, 0.0], 6, lambda t, a, p, d: mixc(green, yellow, 0.55))
+    # 口（顔の横まで、にっこりのびる）
+    for sx in (-1, 1):
+        tube(mb, [Vector((0, 1.43, 0.86)), Vector((0.1 * sx, 1.36, 0.845)), Vector((0.19 * sx, 1.22, 0.84)), Vector((0.235 * sx, 1.08, 0.885))],
+             [0.012, 0.013, 0.012, 0.0], 6, lambda t, a, p, d: hexc("#256a2c"))
     # くるっと巻いたしっぽ
     tail = []
     for k in range(14):
@@ -2837,8 +3111,10 @@ def make_kameleon():
     tube(mb, tail, [0.25 * (1 - k / 14) + 0.03 for k in range(14)], 10, lambda t, a, p, d: mixc(green, blue, sstep(0.4, 1.0, t)))
     for sx in (-1, 1):
         # 大きくて丸い目（まん中に小さな黒目）
-        uv_sphere(mb, Vector((0.24 * sx, 1.12, 1.02)), 0.15, lambda n: mixc(green, yellow, 0.3), seg=14, rings=10)
-        uv_sphere(mb, Vector((0.36 * sx, 1.17, 1.04)), 0.045, lambda n: BLACK, seg=8, rings=5)
+        ec, el = Vector((0.22 * sx, 1.12, 1.03)), Vector((0.9 * sx, 0.42, 0.12)).normalized()
+        uv_sphere(mb, ec, 0.175, lambda n, el=el: mixc(mixc(green, yellow, 0.55), green, 0.5 + 0.5 * math.sin(n.dot(el) * 16.0)), seg=20, rings=14)
+        uv_sphere(mb, ec + el * 0.115, 0.082, lambda n: hexc("#f3e9b0"), seg=14, rings=9)
+        cute_eye(mb, ec + el * 0.14, 0.066, el, white=False)
     for (y, ky, wy) in ((0.55, 0.42, 0.78), (-0.45, -0.6, -0.4)):
         for sx in (-1, 1):
             a = Vector((0.3 * sx, y, 0.8))
@@ -3030,7 +3306,7 @@ def make_risu():
     uv_sphere(mb, hc + Vector((0, 1.45, -0.22)), 0.16, lambda n: hexc("#2a1a14"), seg=8, rings=5)
     for sx in (-1, 1):
         uv_sphere(mb, hc + Vector((0.6 * sx, 0.4, 0.24)), 0.3, lambda n: belly, seg=10, rings=6, scale=Vector((0.5, 1.0, 1.0)))   # 目のまわりの白いふち
-        cute_eye(mb, hc + Vector((0.66 * sx, 0.45, 0.25)), 0.25, (0.6 * sx, 0.8, 0.1), white=False)
+        cute_eye(mb, hc + Vector((0.66 * sx, 0.47, 0.25)), 0.3, (0.6 * sx, 0.8, 0.1), white=False)
         e0 = hc + Vector((0.45 * sx, -0.2, 0.75))
         tube(mb, [e0, e0 + Vector((0.12 * sx, -0.05, 0.5)), e0 + Vector((0.18 * sx, -0.1, 1.05))], [0.32, 0.22, 0.0], 8,
              lambda t, a, p, d: mixc(fur, dark, sstep(0.5, 1.0, t)), oval=(1.0, 0.5))
@@ -3102,7 +3378,7 @@ def make_okojo():
               scale=Vector((0.85, 0.9, 0.7)))   # 口もと
     uv_sphere(mb, hc + Vector((0, 0.95, -0.15)), 0.12, lambda n: hexc("#2a1a18"), seg=8, rings=5)
     for sx in (-1, 1):
-        cute_eye(mb, hc + Vector((0.4 * sx, 0.62, 0.2)), 0.15, (0.4 * sx, 1, 0.1), white=False)
+        cute_eye(mb, hc + Vector((0.42 * sx, 0.64, 0.2)), 0.21, (0.4 * sx, 1, 0.1), white=False)
         uv_sphere(mb, hc + Vector((0.6 * sx, -0.15, 0.55)), 1.0, lambda n: mixc(brown, cream, 0.5 if n.y > 0.2 else 0.0), seg=10, rings=6,
                   scale=Vector((0.35, 0.18, 0.32)))   # まるい耳
         # 前足（胸の前で、そろえている）：ひじで曲がる手足にして、見まわすときに手を上げたり、出てくるときに穴のふちをつかんだりする
@@ -3217,9 +3493,9 @@ def make_nakiusagi():
     spine = [(-1.95, 1.2), (-1.6, 1.45), (-0.9, 1.65), (-0.1, 1.72), (0.7, 1.75), (1.35, 1.85), (1.9, 1.95), (2.35, 1.9), (2.62, 1.75)]
     rx = [0.5, 1.15, 1.5, 1.6, 1.5, 1.25, 1.1, 0.8, 0.35]
     rz = [0.45, 1.05, 1.38, 1.45, 1.35, 1.12, 1.0, 0.75, 0.32]
-    loft(mb, [Vector((0, y, z)) for y, z in spine], rx, rz, col, seg=30)
+    rings = loft(mb, [Vector((0, y, z)) for y, z in spine], rx, rz, col, seg=30, nose=0.5)
     hc = Vector((0, 1.75, 2.0))
-    uv_sphere(mb, Vector((0, 2.62, 1.72)), 0.13, lambda n: hexc("#3a2a24"), seg=8, rings=5)   # 鼻
+    uv_sphere(mb, Vector(mb.V[rings[-1][0]]) + Vector((0, -0.03, 0.06)), 0.14, lambda n: hexc("#3a2a24"), seg=10, rings=6)   # 鼻
     for sx in (-1, 1):
         cute_eye(mb, hc + Vector((0.66 * sx, 0.55, 0.22)), 0.2, (0.6 * sx, 1, 0.1), white=False)
         ec = hc + Vector((0.65 * sx, -0.45, 0.95))
@@ -3444,8 +3720,8 @@ def make_higurashi():
     uv_sphere(mb, Vector((0, 0.6, 0.27)), 1.0, lambda n: green if n.z > 0.1 else mixc(green, brown, 0.6), seg=16, rings=9,
               scale=Vector((0.34, 0.13, 0.14)))
     for sx in (-1, 1):
-        uv_sphere(mb, Vector((0.31 * sx, 0.61, 0.3)), 0.1, lambda n: mixc(hexc("#4a3a2a"), hexc("#b8a070"), sstep(0.2, 0.9, n.z)), seg=12, rings=8)
-        uv_sphere(mb, Vector((0.35 * sx, 0.67, 0.36)), 0.026, lambda n: WHITE, seg=6, rings=4)
+        uv_sphere(mb, Vector((0.3 * sx, 0.6, 0.295)), 0.108, lambda n: hexc("#6d5a3c"), seg=14, rings=9)   # 目のふち
+        cute_eye(mb, Vector((0.312 * sx, 0.622, 0.305)), 0.1, (0.55 * sx, 0.9, 0.15), white=False)
     for q in ((0.0, 0.66, 0.4), (-0.05, 0.62, 0.41), (0.05, 0.62, 0.41)):
         uv_sphere(mb, Vector(q), 0.018, lambda n: hexc("#d84a3a"), seg=6, rings=4)
     # 口（ストロー）：顔の下から、胸の下へ
@@ -3458,12 +3734,12 @@ def make_higurashi():
         for i in range(nu + 1):
             u = i / nu
             y = lerp(0.42, -1.5, u)
-            w = 0.04 + 0.4 * math.sin(math.pi * min(1.0, 0.12 + 0.95 * u)) ** 0.65
+            w = 0.04 + 0.4 * math.sin(math.pi * min(1.0, 0.12 + 0.95 * u)) ** 0.65 * lerp(0.3, 1.0, sstep(0.0, 0.22, u))
             tr, br = [], []
             for j in range(nv + 1):
                 v = j / nv
                 x = sx * lerp(0.025, w, v)
-                ridge = 0.62 - 0.2 * u                          # 背中のすじ（屋根のてっぺん）
+                ridge = lerp(0.52, 0.62, sstep(0.0, 0.2, u)) - 0.2 * u                          # 背中のすじ（屋根のてっぺん）
                 drop = 0.36 * w / 0.44                          # 屋根の高さは、羽のはばに合わせる（先は木の葉のようにすぼまる。おなかは羽の下にかくれる）
                 z = ridge - drop * v ** 0.9 + 0.03 * math.sin(math.pi * v)
                 # すきとおった羽：下の体の色がうすく見えて、空をうつして白っぽく光る（ふちほど明るい）
@@ -3851,7 +4127,7 @@ def make_nezumi():
     uv_sphere(mb, hc + Vector((0, 0.42, -0.1)), 0.22, lambda n: belly if n.z < -0.3 else fur2, seg=14, rings=8, scale=Vector((0.9, 1.1, 0.8)))
     uv_sphere(mb, hc + Vector((0, 0.66, -0.08)), 0.07, lambda n: pink, seg=8, rings=5)
     for sx in (-1, 1):
-        cute_eye(mb, hc + Vector((0.22 * sx, 0.24, 0.12)), 0.09, (0.6 * sx, 0.8, 0.1), white=False)
+        cute_eye(mb, hc + Vector((0.22 * sx, 0.24, 0.12)), 0.115, (0.6 * sx, 0.8, 0.1), white=False)
         # 大きなまるい耳（外は毛、中はピンク）
         ec = hc + Vector((0.3 * sx, -0.08, 0.36))
         uv_sphere(mb, ec, 1.0, lambda n: fur if n.y < -0.1 else pink, seg=16, rings=10, scale=Vector((0.26, 0.06, 0.26)),
@@ -4042,46 +4318,32 @@ def hitode_top(p):
 
 
 def make_hitode():
-    """ヒトデのまん中（腕の付け根まで）。5 本の腕は Hitode_Arm（ゆっくり持ち上げる）"""
+    """ヒトデのまん中（まるくもり上がった体と顔）。5 本の腕は Hitode_Arm（まん中から生えて、ゆっくり持ち上げる）"""
     mb = MB()
-
-    def rfn(th):
-        return HITODE_ARM_ROOT + 0.12 + 0.1 * math.cos(5 * th)
-
-    def zfn(rho, th):
-        return 0.12 + 0.13 * (1 - rho * rho)
-
-    polar_sheet(mb, rfn, lambda rho, th, p: hitode_top(p), n_ang=60, n_rad=6, zfn=zfn)
-    under = MB()
-    polar_sheet(under, rfn, lambda rho, th, p: hexc("#e88a4c"), n_ang=60, n_rad=3, zfn=lambda rho, th: 0.02)
-    under.F = [tuple(reversed(f)) for f in under.F]
-    mb.add(under)
-    # まわりのふち（上と下をつなぐ）
-    n = 60
-    for j in range(n):
-        th0, th1 = -math.pi + TAU * j / n, -math.pi + TAU * (j + 1) / n
-        r0, r1 = rfn(th0), rfn(th1)
-        a = mb.v((math.sin(th0) * r0, math.cos(th0) * r0, 0.12), hitode_top(Vector((math.sin(th0) * r0, math.cos(th0) * r0, 0.12))))
-        b = mb.v((math.sin(th1) * r1, math.cos(th1) * r1, 0.12), hitode_top(Vector((math.sin(th1) * r1, math.cos(th1) * r1, 0.12))))
-        c = mb.v((math.sin(th1) * r1, math.cos(th1) * r1, 0.02), hexc("#e88a4c"))
-        d = mb.v((math.sin(th0) * r0, math.cos(th0) * r0, 0.02), hexc("#e88a4c"))
-        mb.f(a, d, c, b)
+    uv_sphere(mb, Vector((0, 0, 0.1)), 1.0, lambda n: hexc("#e88a4c") if n.z < -0.25 else hitode_top(n * 0.3), seg=30, rings=16,
+              scale=Vector((0.33, 0.33, 0.17)))
     for sx in (-1, 1):
-        cute_eye(mb, (0.09 * sx, 0.14, 0.24), 0.045, (0.2 * sx, 1, 0.5), white=False)
+        cute_eye(mb, (0.105 * sx, 0.17, 0.235), 0.058, (0.2 * sx, 1, 0.55), white=False)
+        uv_sphere(mb, Vector((0.165 * sx, 0.215, 0.185)), 1.0, lambda n: hexc("#f7a08a"), seg=10, rings=6, scale=Vector((0.028, 0.016, 0.018)))   # ほっぺ
+    tube(mb, [Vector((-0.035, 0.262, 0.186)), Vector((0, 0.275, 0.172)), Vector((0.035, 0.262, 0.186))], [0.008, 0.009, 0.008], 6,
+         lambda t, a, p, d: hexc("#1b3440"))   # にっこりの口
     return build(mb, "Hitode")
 
 
 def make_hitode_arm():
-    """ヒトデの腕 1 本（付け根が原点、前 +Y へ。下は、だいだい色の管足）"""
+    """ヒトデの腕 1 本（付け根が原点、前 +Y へ。下は、だいだい色の管足）。うしろのはしは、体のまん中の中でまるくとじる
+    （持ち上げても、付け根にすき間や、筒の口が見えない）"""
     mb = MB()
-    pts = [Vector((0, -0.08, HITODE_ARM_Z)), Vector((0, 0.2, 0.125)), Vector((0, 0.45, 0.1)), Vector((0, 0.66, 0.075)), Vector((0, 0.8, 0.06))]
-    radii = [0.27, 0.23, 0.17, 0.1, 0.0]
+    pts = [Vector((0, -0.38, HITODE_ARM_Z - 0.01)), Vector((0, -0.24, HITODE_ARM_Z)), Vector((0, -0.05, HITODE_ARM_Z)), Vector((0, 0.2, 0.125)),
+           Vector((0, 0.45, 0.1)), Vector((0, 0.66, 0.08)), Vector((0, 0.8, 0.07))]
+    radii = [0.0, 0.19, 0.25, 0.22, 0.165, 0.11, 0.0]
 
     def col(t, a, p, d):
         if d.z < -0.3:
             return mixc(hexc("#f0a060"), hexc("#d9733a"), 0.5 + 0.5 * math.sin(p.y * 40))
-        return hitode_top(p)
-    tube(mb, pts, radii, 14, col, oval=(1.0, 0.5))
+        c = hitode_top(p)
+        return mixc(c, hexc("#ffc890"), 0.55 * sstep(0.88, 1.0, d.z) * (0.5 + 0.5 * math.sin(p.y * 46)))   # せなかの、つぶつぶのすじ
+    tube(mb, pts, radii, 18, col, oval=(1.0, 0.55))
     return build(mb, "Hitode_Arm")
 
 
@@ -4313,20 +4575,26 @@ def make_kitsune():
         if n.z < -0.25 and n.y > -0.3:
             return white                                       # 白いほおと、あご
         return mixc(fur, fur2, 0.4 + 0.3 * n.z)
-    uv_sphere(mb, hc, 2.6, head_col, seg=22, rings=14, scale=Vector((1.0, 1.08, 0.92)))
-    tube(mb, [hc + Vector((0, 1.6, -0.5)), hc + Vector((0, 3.6, -1.0)), hc + Vector((0, 5.4, -1.3))], [1.45, 0.9, 0.5], 16,
-         lambda t, a, p, d: white if d.z < -0.2 else mixc(fur2, fur, 0.3))
-    uv_sphere(mb, hc + Vector((0, 5.55, -1.25)), 0.5, lambda n: dark, seg=10, rings=6)    # 黒い鼻
+    uv_sphere(mb, hc, 2.95, head_col, seg=26, rings=16, scale=Vector((1.05, 1.02, 0.92)))
+    tube(mb, [hc + Vector((0, 1.2, -0.55)), hc + Vector((0, 2.9, -0.85)), hc + Vector((0, 4.3, -1.1)), hc + Vector((0, 5.2, -1.2))], [2.0, 1.35, 0.8, 0.5], 18,
+         lambda t, a, p, d: white if d.z < 0.05 else mixc(fur2, fur, 0.3))
+    uv_sphere(mb, hc + Vector((0, 5.3, -1.0)), 0.62, lambda n: dark, seg=12, rings=8)    # 黒い鼻
+    tube(mb, [hc + Vector((-0.75, 4.1, -1.62)), hc + Vector((-0.3, 4.75, -1.72)), hc + Vector((0, 4.95, -1.62)), hc + Vector((0.3, 4.75, -1.72)),
+              hc + Vector((0.75, 4.1, -1.62))], [0.0, 0.1, 0.1, 0.1, 0.0], 6, lambda t, a, p, d: dark)   # 口
     for sx in (-1, 1):
-        cute_eye(mb, hc + Vector((1.25 * sx, 1.85, 0.55)), 0.55, (0.5 * sx, 0.85, 0.05), white=False)
-        uv_sphere(mb, hc + Vector((1.35 * sx, 1.7, 0.6)), 0.75, lambda n: white, seg=10, rings=6, scale=Vector((0.6, 0.6, 0.35)))   # 目の下の白
+        cute_eye(mb, hc + Vector((1.5 * sx, 2.1, 0.45)), 0.82, (0.5 * sx, 0.85, 0.05), white=False)
+        # ほおの、ふさふさの白い毛
+        for dz, ln in ((-0.2, 1.5), (-0.95, 1.7), (-1.6, 1.3)):
+            q = hc + Vector((2.3 * sx, 0.3, dz))
+            tube(mb, [q, q + Vector((0.75 * sx, -0.35, -0.2)) * (ln * 0.55), q + Vector((0.95 * sx, -0.8, -0.65)) * ln], [0.95, 0.62, 0.0], 10,
+                 lambda t, a, p, d: white, oval=(1.0, 0.7))
         # 大きな三角の耳（うらは黒い）
-        e0 = hc + Vector((1.35 * sx, -0.3, 1.7))
-        e1 = hc + Vector((2.0 * sx, -0.7, 4.6))
-        tube(mb, [e0, e0.lerp(e1, 0.5), e1], [1.25, 0.8, 0.0], 12,
+        e0 = hc + Vector((1.5 * sx, -0.3, 1.7))
+        e1 = hc + Vector((2.35 * sx, -0.7, 5.3))
+        tube(mb, [e0, e0.lerp(e1, 0.35), e0.lerp(e1, 0.7), e1], [1.5, 1.25, 0.72, 0.0], 14,
              lambda t, a, p, d, sx=sx: dark if d.y < -0.2 or t > 0.75 else (hexc("#f2d6c0") if d.y > 0.4 else fur), oval=(1.0, 0.38))
         for k in range(3):
-            tube(mb, [hc + Vector((0.6 * sx, 4.6, -1.2)), hc + Vector((2.4 * sx, 5.2 + 0.2 * (k - 1), -1.2 + 0.25 * (k - 1)))], [0.05, 0.0], 4,
+            tube(mb, [hc + Vector((0.6 * sx, 4.2, -1.2)), hc + Vector((2.6 * sx, 4.8 + 0.2 * (k - 1), -1.2 + 0.25 * (k - 1)))], [0.05, 0.0], 4,
                  lambda t, a, p, d: hexc("#3a302a"))   # ひげ
         # うしろ足のもも（腰の大きなふくらみ）と、前足の肩
         uv_sphere(mb, Vector((2.0 * sx, -7.6, 11.0)), 1.0, lambda n: mixc(fur, fur2, 0.4), seg=14, rings=10, scale=Vector((1.5, 2.9, 2.9)))
@@ -4383,7 +4651,7 @@ def make_tanuki():
          lambda t, a, p, d: pale if t < 0.6 else scalec(dark, 1.2))
     uv_sphere(mb, hc + Vector((0, 4.6, -1.15)), 0.5, lambda n: dark, seg=10, rings=6)
     for sx in (-1, 1):
-        cute_eye(mb, hc + Vector((1.15 * sx, 2.45, 0.2)), 0.5, (0.5 * sx, 0.85, 0.1), white=False)
+        cute_eye(mb, hc + Vector((1.2 * sx, 2.4, 0.25)), 0.72, (0.5 * sx, 0.85, 0.1), white=False)
         # 小さなまるい耳（ふちは黒）
         uv_sphere(mb, hc + Vector((1.9 * sx, -0.6, 2.4)), 1.0, lambda n: dark if n.y < -0.2 else scalec(pale, 0.9), seg=12, rings=8,
                   scale=Vector((0.9, 0.35, 0.85)))
@@ -4421,7 +4689,7 @@ def make_fukurou_body():
     """フクロウ（約 50cm）の体：たまご形のふっくらした胴・羽毛につつまれた足と、黒いつめ・短い尾。頭は別（首でまわる）"""
     mb = MB()
     c0 = Vector((0, -0.2, 7.6))
-    uv_sphere(mb, c0, 1.0, lambda n: owl_body_col(n, c0 + Vector((n.x * 5.0, n.y * 4.6, n.z * 6.6))), seg=28, rings=18,
+    uv_sphere(mb, c0, 1.0, lambda n: owl_body_col(n, c0 + Vector((n.x * 5.0, n.y * 4.6, n.z * 6.6))), seg=52, rings=36,
               scale=Vector((5.0, 4.6, 6.6)))
     # 首（頭がまわっても、すき間ができない）
     uv_sphere(mb, FUKUROU_NECK + Vector((0, -0.1, -0.2)), 3.2, lambda n: mixc(OWL_BACK, OWL_BELLY, 0.5 + 0.4 * n.y), seg=18, rings=10,
@@ -4925,14 +5193,14 @@ BOAR_SHAPES = {
                       (28.4, 13.1, 0.0)],
                 thighs=[((5.4, 8.0, 18.5), (3.2, 5.5, 7.0)), ((5.6, -12.0, 17.5), (3.4, 6.0, 6.5))], ear=2.4, ear_at=0.24,
                 legs=[((6.0, 8.0, 14.0), (6.4, 9.3, 7.5), (6.4, 8.2, 2.2), 1.4), ((6.6, -12.0, 14.5), (7.0, -13.8, 8.0), (7.0, -12.0, 2.2), 1.4)],
-                radii=(4.0, 2.6, 2.3, 1.6, 1.8), eye=1.15, tail=(-20.0, 19.0)),
+                radii=(4.0, 2.6, 2.3, 1.6, 1.8), eye=1.75, tail=(-20.0, 19.0)),
     True: dict(k=0.4, body=[(-18.0, 15.0, 0.0), (-15.5, 17.5, 9.5), (-8.0, 19.0, 12.0), (1.0, 19.5, 12.5), (8.0, 19.0, 11.5), (11.5, 18.5, 9.0),
                              (13.5, 18.4, 0.0)],
                head=[(8.0, 19.2, 0.0), (10.0, 19.0, 9.5), (14.0, 18.3, 8.4), (17.5, 16.6, 6.0), (20.0, 15.2, 4.2), (21.3, 14.8, 3.8),
                      (21.7, 14.7, 0.0)],
                thighs=[((5.0, 7.0, 16.0), (3.4, 5.0, 6.0)), ((5.2, -10.5, 15.5), (3.6, 5.5, 6.0))], ear=2.6, ear_at=0.14,
                legs=[((5.5, 7.0, 12.0), (5.8, 8.2, 6.5), (5.8, 7.4, 2.2), 1.3), ((5.8, -10.5, 12.5), (6.2, -12.0, 7.0), (6.2, -10.6, 2.2), 1.3)],
-               radii=(4.2, 2.8, 2.4, 1.7, 1.9), eye=1.5, tail=(-17.0, 17.0)),
+               radii=(4.2, 2.8, 2.4, 1.7, 1.9), eye=2.0, tail=(-17.0, 17.0)),
 }
 
 
@@ -4945,14 +5213,9 @@ def along(path, s):
 
 
 def densify(path, n=4):
-    """[(位置, 太さ), ...] の、となりどうしのあいだに点を足す（体の輪を細かくして、毛並みのでこぼこを出す）"""
-    out = []
-    for (p0, r0), (p1, r1) in zip(path, path[1:]):
-        for k in range(n):
-            t = k / n
-            out.append((p0.lerp(p1, t), lerp(r0, r1, t)))
-    out.append(path[-1])
-    return out
+    """[(位置, 太さ), ...] の、となりどうしのあいだに点を足して、なめらかな曲線にする（体の輪を細かくして、毛並みのでこぼこを出す）"""
+    pts, (rads,), _ = smooth_path([p for p, r in path], [[r for p, r in path]], n)
+    return list(zip(pts, rads))
 
 
 def fur_bumps(scale):
@@ -5208,7 +5471,7 @@ def make_tonakai():
     for sx in (-1, 1):
         uv_sphere(mb, tip + Vector((0.95 * sx, 0.1, 0.4)), 0.42, lambda n: hexc("#1e1814"), seg=8, rings=5, scale=Vector((1.0, 0.5, 1.3)))   # 鼻の穴
         # 目（顔のわき）と、葉の形の耳
-        cute_eye(mb, Vector((3.25 * sx, 27.0, 61.6)), 1.05, (0.7 * sx, 0.6, 0.1), white=False)
+        cute_eye(mb, Vector((3.35 * sx, 27.0, 61.7)), 1.55, (0.7 * sx, 0.6, 0.1), white=False)
         e0 = Vector((3.0 * sx, 22.6, 63.0))
         e1 = Vector((6.6 * sx, 20.8, 66.0))
         tube(mb, [e0, e0.lerp(e1, 0.5), e1], [1.4, 1.2, 0.0], 10,
@@ -5273,7 +5536,7 @@ def make_yukiusagi():
     uv_sphere(mb, mz, 1.35, lambda n: col(mz, n, 0.9), seg=16, rings=10, scale=Vector((0.95, 0.9, 0.85)))
     uv_sphere(mb, mz + Vector((0, 1.12, 0.32)), 0.3, lambda n: hexc("#d89aa0"), seg=8, rings=5)   # ピンクの鼻
     for sx in (-1, 1):
-        cute_eye(mb, hc + Vector((2.05 * sx, 0.7, 0.5)), 0.5, (0.75 * sx, 0.65, 0.1), white=False)
+        cute_eye(mb, hc + Vector((2.0 * sx, 0.75, 0.5)), 0.68, (0.75 * sx, 0.65, 0.1), white=False)
         # 長い耳（先は黒い。中はうすいピンク）。付け根は頭の中
         ear = [hc + Vector((0.8 * sx, -0.6, 1.0)), hc + Vector((1.0 * sx, -1.0, 2.2)), hc + Vector((1.3 * sx, -1.8, 4.2)),
                hc + Vector((1.5 * sx, -2.6, 6.2)), hc + Vector((1.55 * sx, -3.1, 7.4))]

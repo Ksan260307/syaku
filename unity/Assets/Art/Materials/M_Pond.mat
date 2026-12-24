@@ -29,7 +29,7 @@ Material:
     - _FlowSpeed: 0.06
     - _FoamDepth: 0.1
     - _FresnelStrength: 0.55
-    - _Glint: 0.9
+    - _Glint: 0.55
     - _Refraction: 0.02
     - _RippleStrength: 0.7
     - _SpecStrength: 1.8

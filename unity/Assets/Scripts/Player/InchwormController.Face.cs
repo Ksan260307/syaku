@@ -14,6 +14,7 @@ namespace Shakutori
         bool _doubleBlink;
         float _squint;                   // 目を細める（日なたぼっこ・まぶしい）
         float _eyesShut;                 // 目をとじている（眠る・がまん）
+        float _smile;                    // にっこり目
         Vector2 _gaze;
         // ---- 口 ----
         float _mouth, _mouthWant;
@@ -123,6 +124,10 @@ namespace Shakutori
             _eyesShut = Mathf.MoveTowards(_eyesShut, EyesShutWant(), dt * 2.5f);
             _squint = Mathf.MoveTowards(_squint, SquintWant(), dt * 1.5f);
             body.blink = Mathf.Clamp01(Mathf.Max(blinkAnim, Mathf.Max(_squint * 0.55f, _eyesShut)));
+            // うれしいときは、にっこり目（＾＾）
+            _smile = Mathf.MoveTowards(_smile, Time.time < _cheerUntil ? 1f : 0f, dt * 9f);
+            body.blink = Mathf.Max(body.blink, _smile);
+            body.eyeSmile = _smile;
 
             // ---- 目線：見ている物（いきもの・しずく・ねらう所・カメラ）の方へ、目の光を動かす ----
             Vector2 gazeWant = Vector2.zero;
@@ -155,7 +160,9 @@ namespace Shakutori
                 _prevHeadV = ShakuPhysics.IsFinite(v) ? Vector3.ClampMagnitude(v, 20f) : Vector3.zero;
                 Vector3 right = Vector3.Cross(body.HeadUp, body.HeadForward);
                 Vector3 w = Wind.At(hc);
-                push = new Vector2(Vector3.Dot(-a, right), Vector3.Dot(-a, body.HeadUp)) * 0.02f + new Vector2(Vector3.Dot(w, right), 0.2f * Mathf.Sin(t * 3f)) * 0.5f;
+                // x = 横へのゆれ、y = 前後のゆれ（前へ進みだすと、うしろへなびく）
+                push = new Vector2(Vector3.Dot(-a, right), Vector3.Dot(a, body.HeadForward) - 0.5f * Vector3.Dot(a, body.HeadUp)) * 0.025f
+                       + new Vector2(Vector3.Dot(w, right), -Vector3.Dot(w, body.HeadForward) + 0.2f * Mathf.Sin(t * 3f)) * 0.5f;
             }
             _prevHeadC = hc;
             _faceReady = true;

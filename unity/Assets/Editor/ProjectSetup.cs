@@ -353,6 +353,14 @@ namespace Shakutori.EditorTools
             if (on) m.EnableKeyword(kw); else m.DisableKeyword(kw);
         }
 
+        /// <summary>もくめ（座標のついている板・丸太だけ。ほかの物の見た目は、かわらない）。</summary>
+        static void Grain(Material m, Tex tex)
+        {
+            Keyword(m, "_GRAIN", "_Grain", true);
+            m.SetFloat("_GrainStrength", 0.6f);
+            m.SetTexture("_DetailMap", tex.detail);
+        }
+
         static Color Hex(string h)
         {
             ColorUtility.TryParseHtmlString(h, out var c);
@@ -367,6 +375,7 @@ namespace Shakutori.EditorTools
                 m.SetFloat("_OutlineWidth", 0.45f);
                 m.SetFloat("_RimStrength", 0.3f);
                 m.SetFloat("_SpecularStrength", 0f);
+                Grain(m, tex);
             });
             assets.propGlossy = Mat("M_PropGlossy", "Shakutori/ToonLit", m =>
             {
@@ -380,11 +389,13 @@ namespace Shakutori.EditorTools
                 m.SetFloat("_OutlineWidth", 0.22f);
                 m.SetFloat("_RimStrength", 0.22f);
                 m.SetFloat("_ShadowBrightness", 1.05f);
+                Grain(m, tex);
             });
             assets.glow = Mat("M_GlowMushroom", "Shakutori/ToonLit", m =>
             {
                 m.SetFloat("_OutlineWidth", 0.35f);
-                m.SetColor("_EmissionColor", new Color(0.25f, 0.9f, 1.3f) * 1.4f);
+                m.SetColor("_EmissionColor", new Color(0.5f, 0.64f, 0.7f));
+                m.SetFloat("_EmissionTint", 1f);   // かさの色・水玉を生かして光る
                 m.SetFloat("_RimStrength", 0.6f);
                 m.SetColor("_RimColor", new Color(0.7f, 1f, 1f));
                 m.SetFloat("_ShadowBrightness", 1.25f);
@@ -465,7 +476,7 @@ namespace Shakutori.EditorTools
                 m.SetFloat("_RippleStrength", 0.7f);
                 m.SetFloat("_Refraction", 0.02f);
                 m.SetFloat("_SpecStrength", 1.8f);
-                m.SetFloat("_Glint", 0.9f);
+                m.SetFloat("_Glint", 0.55f);
             });
             assets.river = Mat("M_River", "Shakutori/ToonRiver", m =>
             {
@@ -522,6 +533,17 @@ namespace Shakutori.EditorTools
                 m.SetFloat("_SpecularStrength", 0.5f);
                 m.SetFloat("_SpecularSize", 0.04f);
                 m.SetFloat("_ShadowBrightness", 1.1f);
+            });
+            // 体：首としっぽが、シェーダーで曲がる（ほかの物の描き方を重くしないように、材質を分ける）
+            assets.creatureBody = Mat("M_CreatureBody", "Shakutori/ToonLit", m =>
+            {
+                m.SetFloat("_OutlineWidth", 0.4f);
+                m.SetFloat("_OutlineSmoothNormals", 0f);
+                m.SetFloat("_RimStrength", 0.45f);
+                m.SetFloat("_SpecularStrength", 0.5f);
+                m.SetFloat("_SpecularSize", 0.04f);
+                m.SetFloat("_ShadowBrightness", 1.1f);
+                Keyword(m, "_BEND", "_Bend", true);
             });
             assets.creatureWing = Mat("M_CreatureWing", "Shakutori/ToonLit", m =>
             {

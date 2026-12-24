@@ -85,13 +85,17 @@ namespace Shakutori.Tests
                 yield return FaceCamera(-dir);
                 float insideSecs = 0f, maxUp = 0f;
                 bool insideNow = false;
+                bool AnyInside()
+                {
+                    foreach (var p in new[] { Worm.CenterPosition, Worm.HeadPosition, Worm.TailPoint })
+                        if (p.y - area.Height(p.x, p.z) < insideBelow && Inside(col, p)) return true;
+                    return false;
+                }
                 yield return Hold(Vector2.up, 20f, () =>
                 {
                     if (col == null) return;   // とびらから、ほかのエリアへ行った
                     maxUp = Mathf.Max(maxUp, Worm.CenterPosition.y - area.Height(Worm.CenterPosition.x, Worm.CenterPosition.z));
-                    insideNow = false;
-                    foreach (var p in new[] { Worm.CenterPosition, Worm.HeadPosition, Worm.TailPoint })
-                        if (p.y - area.Height(p.x, p.z) < insideBelow && Inside(col, p)) insideNow = true;
+                    insideNow = AnyInside();
                     if (insideNow) insideSecs += Time.deltaTime;
                 });
                 ResetInput();
@@ -102,6 +106,13 @@ namespace Shakutori.Tests
                     yield return GoTo(area);
                     col = Find();
                     continue;
+                }
+                if (insideNow && Worm.State == InchwormController.Mode.Fall)
+                {
+                    // のぼりきって、バケツの底などへ飛びおりた、その着地の一瞬：落ちついてから見る
+                    yield return WaitUntil(() => Worm.State != InchwormController.Mode.Fall, 5f, "着地");
+                    yield return Seconds(0.5f);
+                    insideNow = AnyInside();
                 }
                 tried++;
                 // 物をまたぐ一瞬の、少しのめりこみではなく、中にとどまる（合わせて 1 秒より長い、または最後に中にいる）

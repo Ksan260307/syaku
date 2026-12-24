@@ -162,6 +162,13 @@ namespace Shakutori.Tests
         public IEnumerator Falling_SilkCatchesTheWorm()
         {
             yield return ClimbStumpWall(4f);
+            // 頭の下に何もない所では、はなれずに糸でぶら下がる。はなれて落ちるのは、すぐ下に壁の面がある所
+            for (float t = 0f; t < 8f && Worm.CanDropSilk; t += 0.3f)
+            {
+                yield return Hold(Vector2.up, 0.3f);
+                yield return WaitUntil(() => Worm.State == InchwormController.Mode.Idle, 2f, "止まる");
+            }
+            Assert.IsTrue(Worm.OnSteepSurface && !Worm.CanDropSilk, "壁の上で、すぐ下にも壁の面がある");
             string before = $"steep={Worm.OnSteepSurface} up={Worm.SurfaceUp} head={Worm.HeadPosition} state={Worm.State}";
             GameInput.SetVirtualSilk(true);
             yield return null;

@@ -46,7 +46,7 @@ namespace Shakutori
         bool ShouldWallRest()
         {
             if (_fatigue < 0.8f || Time.time < _wallRestNext || !OnSteepSurface || _tail.normal.y < -0.35f) return false;
-            _wallRestUntil = Time.time + 1.6f;
+            _wallRestUntil = Time.time + 0.8f;
             _wallRestNext = Time.time + 8f;
             return true;
         }

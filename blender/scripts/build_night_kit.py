@@ -21,7 +21,7 @@ from mathutils import Vector, noise
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_forest_kit as kit  # noqa: E402
-from build_forest_kit import (MB, TAU, bark_color, build, connect_rings, hexc, lathe, lerp, mixc, scalec, sstep,  # noqa: E402
+from build_forest_kit import (bezier, quad_bezier, MB, TAU, bark_color, build, connect_rings, hexc, lathe, lerp, mixc, scalec, sstep,  # noqa: E402
                               trunk_mesh, tube, uv_sphere, with_alpha)
 
 
@@ -454,26 +454,27 @@ def make_susuki():
         base = Vector((math.cos(a) * rnd.uniform(0.1, 0.5), math.sin(a) * rnd.uniform(0.1, 0.5), -0.3))
         h = rnd.uniform(6.0, 8.5)
         lean = Vector((math.cos(a), math.sin(a), 0)) * rnd.uniform(0.6, 1.6)
-        pts = [base + Vector((0, 0, h * t)) + lean * t * t for t in (0.0, 0.35, 0.7, 1.0)]
-        tube(mb, pts, [0.07, 0.06, 0.05, 0.0], 5, lambda t, aa, p, d: SUSUKI_STEM)
+        pts = [base + Vector((0, 0, h * t)) + lean * t * t for t in (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)]
+        tube(mb, pts, [0.07, 0.065, 0.06, 0.055, 0.045, 0.0], 5, lambda t, aa, p, d: SUSUKI_STEM)
         top = pts[-1]
-        # 穂：くきの先から、外へたれる細い穂が 5 本
-        for k in range(5):
-            pa = a + rnd.uniform(-0.9, 0.9)
+        # 穂：くきの先から、ほうきのように開いて、風下へなだらかにたれる細い穂が 9 本（先ほど明るく、ふわふわ）
+        for k in range(9):
+            pa = a + (k - 4) * 0.2 + rnd.uniform(-0.12, 0.12)
             d = Vector((math.cos(pa), math.sin(pa), 0))
-            L = rnd.uniform(1.3, 2.0)
-            q0 = on_poly(pts, 1.0 - 0.035 * k - 0.01)
-            q1 = q0 + d * (L * 0.5) + Vector((0, 0, 0.1))
-            q2 = q0 + d * L + Vector((0, 0, -0.8))
-            tube(mb, [q0 - d * 0.02, q0, q1, q2], [0.0, 0.08, 0.13, 0.0], 5,
-                 lambda t, aa, p, dd: mixc(SUSUKI_PLUME, SUSUKI_PINK, 0.3 * t + 0.2 * math.sin(aa * 3)))
+            L = rnd.uniform(1.6, 2.3)
+            q0 = on_poly(pts, 1.0 - 0.02 * k - 0.01)
+            q = quad_bezier(q0, q0 + d * (L * 0.35) + Vector((0, 0, 0.75)), q0 + d * L + Vector((0, 0, -0.35 - 0.1 * abs(k - 4))), 6)
+            tone = rnd.uniform(0.0, 0.35)
+            tube(mb, q, [0.03, 0.07, 0.1, 0.11, 0.08, 0.0], 4,
+                 lambda t, aa, p, dd, tone=tone: mixc(mixc(SUSUKI_PINK, SUSUKI_PLUME, 0.6 + 0.4 * t), SUSUKI_PINK, tone), oval=(0.55, 1.0))
     for k in range(10):
         a = TAU * k / 10 + rnd.uniform(-0.2, 0.2)
         d = Vector((math.cos(a), math.sin(a), 0))
         L = rnd.uniform(3.5, 5.5)
         b = Vector((0, 0, -0.2))
-        pts = [b, b + d * (L * 0.3) + Vector((0, 0, L * 0.45)), b + d * (L * 0.7) + Vector((0, 0, L * 0.5)), b + d * L + Vector((0, 0, L * 0.15))]
-        tube(mb, pts, [0.12, 0.14, 0.1, 0.0], 5, lambda t, aa, p, dd: mixc(SUSUKI_LEAF, hexc("#a8a868"), 0.4 * t), oval=(0.25, 1.0))
+        # 弓なりに、なめらかにしなう細い葉
+        q = bezier(b, b + d * (L * 0.12) + Vector((0, 0, L * 0.5)), b + d * (L * 0.62) + Vector((0, 0, L * 0.72)), b + d * L + Vector((0, 0, L * 0.12)), 9)
+        tube(mb, q, [0.1, 0.13, 0.14, 0.14, 0.13, 0.11, 0.09, 0.05, 0.0], 4, lambda t, aa, p, dd: mixc(SUSUKI_LEAF, hexc("#a8a868"), 0.5 * t), oval=(0.22, 1.0))
     return build(mb, "Night_Susuki")
 
 

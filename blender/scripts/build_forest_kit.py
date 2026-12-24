@@ -112,6 +112,8 @@ class MB:
         self.V = []
         self.C = []
         self.F = []
+        self.FC = {}      # 面だけの色（頂点の番号の組 → 色）。となりとの境目が、くっきり出る
+        self.UVG = {}     # もくめの座標（頂点の番号 → (横, たて)）。wood_grain が入れる
 
     def v(self, p, c):
         self.V.append(Vector(p))
@@ -130,6 +132,25 @@ class MB:
         self.C.extend(other.C)
         for fc in other.F:
             self.F.append(tuple(i + base for i in fc))
+        for fc, c in other.FC.items():
+            self.FC[tuple(i + base for i in fc)] = c
+        for i, uv in other.UVG.items():
+            self.UVG[i + base] = uv
+        return self
+
+    def fc(self, ids, c):
+        """色つきの面（頂点の色のかわりに、面ごとの色 c）"""
+        if len(set(ids)) < 3:
+            return
+        self.F.append(tuple(ids))
+        self.FC[tuple(ids)] = tuple(c)
+
+    def paint(self, fn, first=0):
+        """first 番目からあとの面を、面のまん中の点で塗り分ける（fn(p) が None なら、頂点の色のまま）"""
+        for ids in self.F[first:]:
+            c = fn(sum((self.V[i] for i in ids), Vector()) / len(ids))
+            if c is not None:
+                self.FC[ids] = tuple(c)
         return self
 
     def xform(self, m):
@@ -164,13 +185,52 @@ def connect_rings(mb, rings, closed=False):
                 mb.f(A[j], A[(j + 1) % seg], B[(j + 1) % seg], B[j])
 
 
-def lathe(mb, prof, seg, colfn, center=Vector((0, 0, 0)), rfn=None, closed=False, phase=0.0):
+def round_curve(pts, k, corner_deg=60.0):
+    """折れ線（数の組のならび）の点のあいだに k-1 個の点を足して、なめらかな曲線にする。もとの点は、かならず通る。
+    corner_deg より急に曲がる所は、かどのまま。もどり値：(点のならび, もとの点の番号でかぞえた 0..1)"""
+    P = [Vector(p) for p in pts]
+    n = len(P)
+    h = [max(1e-9, (P[i + 1] - P[i]).length) for i in range(n - 1)]
+    d = [(P[i + 1] - P[i]) / h[i] for i in range(n - 1)]
+    lim = math.cos(math.radians(corner_deg))
+    tin, tout = [d[0]] + d, d + [d[-1]]      # 点に入る向きと、出る向き
+    for i in range(1, n - 1):
+        if d[i - 1].dot(d[i]) > lim:
+            m = (d[i - 1] * h[i] + d[i] * h[i - 1]) / (h[i - 1] + h[i])
+            tin[i] = tout[i] = m
+    out, ts = [], []
+    for i in range(n - 1):
+        for j in range(k):
+            f = j / k
+            f2, f3 = f * f, f * f * f
+            out.append(P[i] * (2 * f3 - 3 * f2 + 1) + tout[i] * ((f3 - 2 * f2 + f) * h[i])
+                       + P[i + 1] * (3 * f2 - 2 * f3) + tin[i + 1] * ((f3 - f2) * h[i]))
+            ts.append((i + f) / (n - 1))
+    out.append(P[-1])
+    ts.append(1.0)
+    return out, ts
+
+
+def bent(pts, radii, k=4):
+    """折れ線の取っ手・枝を、なめらかに曲がるパスにする。もどり値：(点, 太さ)"""
+    q, _ = round_curve(pts, k, corner_deg=179.0)
+    rr = []
+    for i in range(len(radii) - 1):
+        rr += [lerp(radii[i], radii[i + 1], j / k) for j in range(k)]
+    return q, rr + [radii[-1]]
+
+
+def lathe(mb, prof, seg, colfn, center=Vector((0, 0, 0)), rfn=None, closed=False, phase=0.0, fine=1):
     """Z軸まわりの回転体。prof=[(r,z),...] は「下の極→外側を上へ→上の極」の順で並べると法線が外向きになる。
-    colfn(t, ang, p) -> rgba / rfn(t, ang) -> 半径倍率"""
+    colfn(t, ang, p) -> rgba / rfn(t, ang) -> 半径倍率。fine>1 で、輪郭の点のあいだを fine 等分して、なめらかにする（t の意味は同じ）"""
     n = len(prof)
+    ts = [i / max(1, n - 1) for i in range(n)]
+    if fine > 1:
+        q, ts = round_curve([(r, z) for r, z in prof], fine)
+        prof = [(0.0 if prof[0][0] <= 1e-7 and i == 0 or prof[-1][0] <= 1e-7 and i == len(q) - 1 else max(1e-4, p.x), p.y) for i, p in enumerate(q)]
     rings = []
     for i, (r, z) in enumerate(prof):
-        t = i / max(1, n - 1)
+        t = ts[i]
         if r <= 1e-7:
             p = center + Vector((0, 0, z))
             rings.append([mb.v(p, colfn(t, 0.0, p))])
@@ -325,6 +385,72 @@ def polar_sheet(mb, rfn, colfn, n_ang=64, n_rad=6, a0=-math.pi, a1=math.pi, zfn=
     return rings
 
 
+def is_wood(c):
+    """木の色か（茶色：色あい 8〜46 度・くすみすぎず、明るすぎない）"""
+    r, g, b = c[:3]
+    mx, mn = max(r, g, b), min(r, g, b)
+    if mx < 0.12 or mx - mn < 0.18 * mx or r < g or g < b:
+        return False
+    hue = 60.0 * (g - b) / max(1e-6, mx - mn)
+    return 8.0 <= hue <= 46.0
+
+
+def wood_grain(mb, pick=is_wood, slim=1.3):
+    """つながった部品（板・角材・丸太）ごとに、長い向きをさがして、もくめの座標をつける（シェーダーが、木のすじをかく：ToonLitInput.hlsl の _GRAIN）。
+    pick(色) が True の部品だけ。長さがはばの slim 倍より短いもの・両はしの切り口には、つけない。座標のたては +1000（もくめのしるし）"""
+    n = len(mb.V)
+    root = list(range(n))
+
+    def find(i):
+        while root[i] != i:
+            root[i] = root[root[i]]
+            i = root[i]
+        return i
+    at = {}
+    for i, p in enumerate(mb.V):              # 面ごとに頂点が分かれている箱も、同じ所の点で、1 つにつなぐ
+        q = at.setdefault((round(p.x, 4), round(p.y, 4), round(p.z, 4)), i)
+        root[find(i)] = find(q)
+    for ids in mb.F:
+        a = find(ids[0])
+        for i in ids[1:]:
+            root[find(i)] = a
+    parts = {}
+    for i in range(n):
+        parts.setdefault(find(i), []).append(i)
+    for k, vs in enumerate(parts.values()):
+        if len(vs) < 6 or sum(1 for i in vs if pick(mb.C[i])) < 0.6 * len(vs):
+            continue
+        c = sum((mb.V[i] for i in vs), Vector()) / len(vs)
+        # いちばん長い向き（分散の大きい向き）
+        m = Matrix(((0, 0, 0), (0, 0, 0), (0, 0, 0)))
+        for i in vs:
+            q = mb.V[i] - c
+            for a in range(3):
+                for b in range(3):
+                    m[a][b] += q[a] * q[b]
+        ax = Vector((0.31, 0.52, 0.41))
+        for _ in range(40):
+            ax = m @ ax
+            if ax.length < 1e-12:
+                break
+            ax.normalize()
+        if ax.length < 0.5:
+            continue
+        side = ax.orthogonal().normalized()
+        up = ax.cross(side)
+        lo = min((mb.V[i] - c).dot(ax) for i in vs)
+        hi = max((mb.V[i] - c).dot(ax) for i in vs)
+        wide = max(max((mb.V[i] - c).dot(d) for i in vs) - min((mb.V[i] - c).dot(d) for i in vs) for d in (side, up))
+        if hi - lo < slim * wide:
+            continue
+        off = (k * 7.31) % 97.0
+        for i in vs:
+            q = mb.V[i] - c
+            # 横の座標：断面を 1 周でひらいた長さのかわりに、2 つの向きをまぜる（どの面にも、すじが出る）
+            mb.UVG[i] = (q.dot(side) * 0.83 + q.dot(up) * 0.71 + off, q.dot(ax) + off * 3.0 + 1000.0)
+    return mb
+
+
 # ---------------------------------------------------------------------------
 # Blender オブジェクト化
 # ---------------------------------------------------------------------------
@@ -367,12 +493,21 @@ def build(mb, name, smooth=True, sharp_deg=None, solidify=None):
     flat = []
     for vi in vidx:
         flat.extend(lin[vi] if vi < len(lin) else (1, 1, 1, 1))
+    if mb.FC:
+        for poly in me.polygons:
+            c = mb.FC.get(tuple(poly.vertices))
+            if c is not None:
+                a = poly.loop_start * 4
+                flat[a:a + 4 * poly.loop_total] = list(s2l(c)) * poly.loop_total
     attr.data.foreach_set("color", flat)
     try:
         me.color_attributes.active_color = attr
         me.color_attributes.render_color_index = me.color_attributes.active_color_index
     except Exception:
         pass
+    if mb.UVG:
+        uv = me.uv_layers.new(name="Grain")
+        uv.data.foreach_set("uv", [x for vi in vidx for x in mb.UVG.get(vi, (0.0, 0.0))])
     me.polygons.foreach_set("use_smooth", [smooth] * len(me.polygons))
     if sharp_deg is not None:
         me.set_sharp_from_angle(angle=math.radians(sharp_deg))
@@ -391,42 +526,58 @@ def build(mb, name, smooth=True, sharp_deg=None, solidify=None):
 # ---------------------------------------------------------------------------
 # しゃくとりむし（シャクガの幼虫）
 # ---------------------------------------------------------------------------
-WORM_BODY = hexc("#8fd14f")
-WORM_DORSAL = hexc("#5c9b30")
-WORM_SUBDORSAL = hexc("#d6f19a")
-WORM_LATERAL = hexc("#f4f9c0")
-WORM_BELLY = hexc("#c9eb8c")
-WORM_HEAD = hexc("#a8db5e")
-WORM_MOUTH = hexc("#7a6232")
-WORM_BLUSH = hexc("#ff9cb0")
-WORM_LEG = hexc("#7b8a3a")
-WORM_LEG_TIP = hexc("#3b3a22")
-WORM_PROLEG = hexc("#9ccc56")
-WORM_PROLEG_PAD = hexc("#566e2a")
+WORM_BODY = hexc("#a0dd52")
+WORM_TAIL = hexc("#7ccb46")
+WORM_DORSAL = hexc("#3a8a34")
+WORM_SUBDORSAL = hexc("#e9f7a6")
+WORM_LATERAL = hexc("#fbf6c4")
+WORM_BELLY = hexc("#d6f09c")
+WORM_HEAD = hexc("#b9e65f")
+WORM_FACE = hexc("#dcf48c")
+WORM_MOUTH = hexc("#6b4326")
+WORM_BLUSH = hexc("#ff8fa3")
+WORM_LEG = hexc("#e3a83e")
+WORM_LEG_TIP = hexc("#8a5526")
+WORM_PROLEG = hexc("#86cf49")
+WORM_PROLEG_PAD = hexc("#f2a33a")
+WORM_ANTENNA = hexc("#6fb23c")
+WORM_ANTENNA_TIP = hexc("#ffb03b")
+
+# 体の部品の番号：頂点の色のアルファに書いておく（Unity の InchwormBody が、これで部品を見分ける。PartCode と同じ値）
+PART_BODY, PART_EYE, PART_HIGHLIGHT, PART_ANTENNA, PART_CHEST_LEG, PART_PROLEG, PART_MOUTH = 1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4
 
 S0, S1, NSEG = 0.04, 0.88, 13
 SEGLEN = (S1 - S0) / NSEG
-HEAD_C, HEAD_LEN, RH = 0.935, 0.066, 0.064
-RB = 0.052
+# 頭のまん中（体の位置 s・せなかの方への高さ）と大きさ。Unity の InchwormBody.HeadS / HeadLift / HeadScale と同じ値にする
+HEAD_C, HEAD_LEN, RH, HEAD_Z = 0.922, 0.078, 0.078, 0.026
+# ぼうし・めがねは、もとの大きさの頭（半径 0.064）に合わせて作ってあるので、のせるときに、この倍率にする
+WEAR_SCALE = RH / 0.064
+RB = 0.053
+
+
+def part(c, code):
+    """部品の番号を、色のアルファに入れる"""
+    return (c[0], c[1], c[2], code)
 
 
 def worm_groove(s):
+    """体節のくびれ（0〜1）。節のあいだだけ細くなる、ぷっくりした形"""
     if s < S0 or s > S1:
         return 0.0
     f = (s - S0) / SEGLEN
-    return math.cos(math.pi * f) ** 20
+    return abs(math.cos(math.pi * f)) ** 7
 
 
 def worm_radius(s):
-    # 胴体
-    rb = RB * (0.84 + 0.16 * sstep(0.02, 0.25, s)) * (1.0 - 0.07 * sstep(0.6, 0.86, s))
+    # 胴体：おしりがぷっくり、首のほうへ少しずつ細く（頭がはっきり見える）
+    rb = RB * (0.88 + 0.12 * sstep(0.02, 0.2, s)) * (1.0 - 0.17 * sstep(0.58, 0.87, s))
     if s < 0.05:
         k = (0.05 - s) / 0.05
         rb *= math.sqrt(max(0.0, 1.0 - k * k))
-    if s > 0.86:
-        k = (s - 0.86) / 0.05
+    if s > 0.85:
+        k = (s - 0.85) / 0.06
         rb *= math.sqrt(max(0.0, 1.0 - k * k))
-    rb *= 1.0 - 0.055 * worm_groove(s)
+    rb *= 1.0 - 0.10 * worm_groove(s)
     # 頭
     k = (s - HEAD_C) / HEAD_LEN
     rh = RH * math.sqrt(max(0.0, 1.0 - k * k))
@@ -436,59 +587,81 @@ def worm_radius(s):
 
 
 def worm_head_w(s):
-    return sstep(0.865, 0.905, s)
+    return sstep(0.848, 0.892, s)
 
 
 def worm_color(s, a):
     up = math.sin(a)
     side = math.cos(a)
-    c = WORM_BODY
+    # おしりは深い緑、頭へ向かって明るい黄緑
+    c = mixc(WORM_TAIL, WORM_BODY, sstep(0.0, 0.6, s))
     da = abs(wrap_angle(a - math.pi / 2))
-    # 背中の濃いライン
-    c = mixc(c, WORM_DORSAL, 0.75 * sstep(0.28, 0.08, da))
-    # 背中寄りの細いライン
-    c = mixc(c, WORM_SUBDORSAL, 0.8 * sstep(0.09, 0.0, abs(da - 0.62)))
+    f = (s - S0) / SEGLEN
+    u = f - math.floor(f)
+    inside = sstep(S0 - 0.01, S0 + 0.02, s) * sstep(S1, S1 - 0.03, s)
+    # せなかの葉っぱもよう：節ごとに、頭のほうへとがった形（うしろから見て、進む向きがわかる）
+    w = 0.60 * sstep(0.08, 0.26, u) * clamp01((0.96 - u) / 0.70)
+    c = mixc(c, WORM_DORSAL, 0.9 * inside * sstep(w + 0.09, w - 0.09, da) * sstep(0.04, 0.16, w))
+    # もようの両がわの、クリーム色の線
+    c = mixc(c, WORM_SUBDORSAL, 0.85 * inside * sstep(0.14, 0.05, abs(da - 0.86)))
     # お腹
     c = mixc(c, WORM_BELLY, sstep(-0.35, -0.85, up))
     # 体側の淡いストライプ
-    c = mixc(c, WORM_LATERAL, 0.9 * sstep(0.13, 0.03, abs(up + 0.12)))
-    # 節のくびれは少し暗く
-    c = scalec(c, 1.0 - 0.12 * worm_groove(s))
-    # 尾端は少し黄色っぽく
-    c = mixc(c, hexc("#bfe36a"), 0.5 * sstep(0.08, 0.0, s))
+    c = mixc(c, WORM_LATERAL, 0.9 * inside * sstep(0.17, 0.05, abs(up + 0.2)))
+    # 節のくびれは暗く、節のまん中は明るく（ぷっくり見える）
+    c = scalec(c, 1.03 - 0.2 * worm_groove(s))
     # 頭
     hw = worm_head_w(s)
     if hw > 0:
-        hc = WORM_HEAD
-        hc = scalec(hc, 1.0 - 0.06 * sstep(0.2, 0.9, up))
-        hc = mixc(hc, WORM_MOUTH, sstep(0.975, 0.995, s) * sstep(-0.1, -0.55, up))
+        k = max(-1.0, min(1.0, (s - HEAD_C) / HEAD_LEN))
+        q = math.sqrt(max(0.0, 1.0 - k * k))
+        d = Vector((side * q, k, up * q))
+        hc = mixc(WORM_HEAD, WORM_FACE, 0.75 * sstep(0.1, 0.8, k) * sstep(0.75, 0.1, up * q))
+        hc = scalec(hc, 1.0 - 0.07 * sstep(0.3, 0.95, up * q))
         # ほっぺ
-        bl = sstep(0.04, 0.0, abs(s - 0.972)) * sstep(0.45, 0.85, abs(side)) * sstep(0.35, 0.0, abs(up + 0.05))
-        hc = mixc(hc, WORM_BLUSH, 0.85 * bl)
+        for sx in (-1, 1):
+            ch = Vector((0.80 * sx, 0.58, -0.14)).normalized()
+            hc = mixc(hc, WORM_BLUSH, 0.8 * sstep(0.34, 0.12, (d - ch).length))
         c = mixc(c, hc, hw)
-    return c
+    return part(c, PART_BODY)
+
+
+def head_point(d, k=1.0):
+    """頭の面の上の点（d = 頭のまん中からの向き）"""
+    d = d.normalized()
+    r = 1.0 / math.sqrt((d.x / (RH * 1.03)) ** 2 + (d.y / HEAD_LEN) ** 2 + (d.z / (RH * 0.97)) ** 2)
+    return Vector((0, HEAD_C, HEAD_Z)) + d * (r * k)
+
+
+def facing(d):
+    """z が d、y がせなかの方を向く回転（目や光を、頭の面にそわせる）"""
+    z = d.normalized()
+    x = Vector((0, 0, 1)).cross(z).normalized()
+    y = z.cross(x)
+    return Matrix((x, y, z)).transposed().to_quaternion()
 
 
 def make_inchworm():
     mb = MB()
-    N = 150
-    seg = 22
+    seg = 28
+    # 体の輪：顔のまわりは細かく（ほっぺ・口もとがなめらかに）
+    N_BODY, N_HEAD = 118, 26
+    stations = [0.855 * i / N_BODY for i in range(N_BODY)] + [0.855 + 0.145 * math.sin(0.5 * math.pi * i / N_HEAD) for i in range(N_HEAD + 1)]
     rings = []
-    for i in range(N):
-        s = i / (N - 1)
+    last = len(stations) - 1
+    for i, s in enumerate(stations):
         r = worm_radius(s)
-        if i == 0 or i == N - 1 or r <= 1e-5:
-            p = Vector((0, s, 0.007 * worm_head_w(s)))
-            rings.append([mb.v(p, worm_color(s, -math.pi / 2))])
-            continue
         hw = worm_head_w(s)
+        if i == 0 or i == last or r <= 1e-5:
+            rings.append([mb.v(Vector((0, s, HEAD_Z * hw)), worm_color(s, -math.pi / 2))])
+            continue
         ring = []
         for j in range(seg):
             a = TAU * j / seg
             ca, sa = math.cos(a), math.sin(a)
-            rx = r * lerp(1.0, 1.04, hw)
-            rz = r * (lerp(0.93, 1.0, hw) if sa > 0 else lerp(0.8, 0.97, hw))
-            p = Vector((ca * rx, s, sa * rz + 0.007 * hw))
+            rx = r * lerp(1.04, 1.03, hw)
+            rz = r * (lerp(0.95, 0.97, hw) if sa > 0 else lerp(0.8, 0.97, hw))
+            p = Vector((ca * rx, s, sa * rz + HEAD_Z * hw))
             ring.append(mb.v(p, worm_color(s, a)))
         rings.append(ring)
     # 回転体の向き: ここでは軸が +Y。lathe と同じ巻き順にするため X,Z 平面で角度を取る → 法線は内向きになるので反転
@@ -497,59 +670,64 @@ def make_inchworm():
     for k in range(tmp_faces_start, len(mb.F)):
         mb.F[k] = tuple(reversed(mb.F[k]))
 
-    head_c = Vector((0, HEAD_C, 0.007))
-
-    # 目（アニメ調のつぶらな瞳）
+    # 目（アニメ調のつぶらな瞳）。光は目の面にそわせて平たく（横から見て、玉がとび出さない）
     for sx in (-1, 1):
-        d = Vector((0.62 * sx, 0.66, 0.42)).normalized()
-        ec = head_c + d * (RH * 0.86)
-        rot = Vector((0, 0, 1)).rotation_difference(d)
+        d = Vector((0.62 * sx, 0.70, 0.36)).normalized()
+        ec = Vector((0, HEAD_C, HEAD_Z)) + d * (RH * 0.86)
+        rot = facing(d)
 
         def eye_col(n):
-            up = n.dot(Vector((0, 0, 1)))
-            base = mixc(hexc("#10121c"), hexc("#2b3f7a"), sstep(0.1, -0.8, up))
-            return base
-        uv_sphere(mb, ec, 0.021, eye_col, seg=16, rings=10, scale=Vector((1.0, 1.0, 0.6)), rot=rot)
-        # ハイライト
-        hl = ec + d * 0.011 + Vector((0, 0.002, 0.009))
-        uv_sphere(mb, hl, 0.0068, lambda n: hexc("#ffffff"), seg=8, rings=5)
-        hl2 = ec + d * 0.011 + Vector((0.004 * sx, 0.003, -0.006))
-        uv_sphere(mb, hl2, 0.0033, lambda n: hexc("#e8f0ff"), seg=6, rings=4)
+            c = mixc(hexc("#0e1020"), hexc("#3f66b8"), sstep(-0.05, -0.85, n.y))
+            return part(c, PART_EYE)
+        uv_sphere(mb, ec, 0.0285, eye_col, seg=18, rings=10, scale=Vector((1.0, 1.04, 0.62)), rot=rot)
+        ex, ey = rot @ Vector((1, 0, 0)), rot @ Vector((0, 1, 0))
+        hl = ec + d * 0.0150 + ey * 0.0125 - ex * (0.006 * sx)
+        uv_sphere(mb, hl, 0.0092, lambda n: part(hexc("#ffffff"), PART_HIGHLIGHT), seg=12, rings=6, scale=Vector((1, 1, 0.45)), rot=rot)
+        hl2 = ec + d * 0.0150 - ey * 0.0125 + ex * (0.0075 * sx)
+        uv_sphere(mb, hl2, 0.0045, lambda n: part(hexc("#dbe8ff"), PART_HIGHLIGHT), seg=8, rings=5, scale=Vector((1, 1, 0.45)), rot=rot)
 
-    # 小さな触角
+    # にっこりした口
+    pts = [head_point(Vector((0.27 * t, 0.93, -0.33 + 0.11 * t * t)), 1.0) for t in (-1.0, -0.8, -0.5, -0.2, 0.2, 0.5, 0.8, 1.0)]
+    tube(mb, pts, [0.0, 0.0022, 0.0030, 0.0033, 0.0033, 0.0030, 0.0022, 0.0], 6, lambda t, a, p, d: part(WORM_MOUTH, PART_MOUTH))
+
+    # 触角：頭の上に、先のまるい 2 本（うしろから見ても、頭の向きがわかる）
     for sx in (-1, 1):
-        base = head_c + Vector((0.032 * sx, 0.045, -0.018))
-        tip = base + Vector((0.012 * sx, 0.016, -0.004))
-        pts = [base.lerp(tip, t) for t in (0, 0.5, 1)]
-        tube(mb, pts, [0.004, 0.003, 0.0], 6, lambda t, a, p, d: mixc(hexc("#c8e07a"), hexc("#6b5a2a"), t))
+        base = head_point(Vector((0.36 * sx, 0.30, 0.88)), 0.93)
+        mid = base + Vector((0.009 * sx, 0.004, 0.030))
+        tip = base + Vector((0.026 * sx, 0.022, 0.050))
+        pts = quad_bezier(base, mid, tip, 6)
+        tube(mb, pts, [0.0052, 0.0047, 0.0042, 0.0038, 0.0035, 0.0], 6,
+             lambda t, a, p, d: part(mixc(WORM_ANTENNA, WORM_ANTENNA_TIP, sstep(0.6, 1.0, t)), PART_ANTENNA))
+        uv_sphere(mb, tip, 0.0100, lambda n: part(WORM_ANTENNA_TIP, PART_ANTENNA), seg=10, rings=6)
 
-    # 胸脚（3対）
+    # 胸脚（3対）：短いブーツのように
     for k in (10, 11, 12):
         s = S0 + SEGLEN * (k + 0.5)
         r = worm_radius(s)
         for sx in (-1, 1):
-            a = -math.pi / 2 + sx * 0.72
+            a = -math.pi / 2 + sx * 0.80
             base = Vector((math.cos(a) * r * 0.85, s, math.sin(a) * r * 0.75))
-            dirv = Vector((0.32 * sx, 0.22, -1.0)).normalized()
-            mid = base + dirv * 0.017 + Vector((0, 0.004, 0))
-            tip = mid + Vector((0.003 * sx, 0.009, -0.011))
-            pts = [base - dirv * 0.004, base, mid, tip, tip + Vector((0, 0.002, -0.002))]
-            tube(mb, pts, [0.0, 0.0105, 0.0085, 0.0045, 0.0], 7,
-                 lambda t, a, p, d: mixc(WORM_LEG, WORM_LEG_TIP, sstep(0.55, 0.95, t)))
+            dirv = Vector((0.42 * sx, 0.18, -1.0)).normalized()
+            mid = base + dirv * 0.014
+            tip = mid + Vector((0.004 * sx, 0.006, -0.009))
+            pts = [base - dirv * 0.004, base, mid, tip, tip + Vector((0, 0.002, -0.003))]
+            tube(mb, pts, [0.0, 0.0125, 0.0112, 0.0082, 0.0], 9,
+                 lambda t, a, p, d: part(mixc(WORM_LEG, WORM_LEG_TIP, sstep(0.55, 0.95, t)), PART_CHEST_LEG))
 
-    # 腹脚（A6）と尾脚（A10）
-    for k, back in ((4, 0.15), (0, 0.55)):
+    # 腹脚（A6）と尾脚（A10）：先がぺたっと広がった、くつ下のような脚
+    for k, back, out in ((4, 0.10, 0.40), (0, 0.45, 0.62)):
         s = S0 + SEGLEN * (k + 0.5)
         r = worm_radius(s)
         for sx in (-1, 1):
-            a = -math.pi / 2 + sx * 0.62
+            a = -math.pi / 2 + sx * 0.72
             base = Vector((math.cos(a) * r * 0.8, s, math.sin(a) * r * 0.7))
-            dirv = Vector((0.28 * sx, -back, -1.0)).normalized()
-            p1 = base + dirv * 0.016
-            p2 = base + dirv * 0.028
-            pts = [base - dirv * 0.006, base, p1, p2, p2 + dirv * 0.0015]
-            tube(mb, pts, [0.0, 0.0175, 0.0155, 0.0135, 0.0], 9,
-                 lambda t, a, p, d: mixc(WORM_PROLEG, WORM_PROLEG_PAD, sstep(0.6, 0.85, t)))
+            dirv = Vector((out * sx, -back, -1.0)).normalized()
+            p1 = base + dirv * 0.012
+            p2 = base + dirv * 0.021
+            p3 = base + dirv * 0.027
+            pts = [base - dirv * 0.008, base, p1, p2, p3, p3 + dirv * 0.002]
+            tube(mb, pts, [0.0, 0.0205, 0.0185, 0.0205, 0.0165, 0.0], 12,
+                 lambda t, a, p, d: part(mixc(WORM_PROLEG, WORM_PROLEG_PAD, sstep(0.34, 0.5, t)), PART_PROLEG))
 
     ob = build(mb, "Inchworm", smooth=True)
     me = ob.data
@@ -685,7 +863,7 @@ def make_mushroom_red():
         c = mixc(stem_base, stem_white, sstep(-0.2, 1.4, p.z))
         c = scalec(c, 0.94 + 0.06 * math.sin(a * 9 + p.z * 3))
         return c
-    lathe(mb, stem_prof, 28, stem_col, rfn=lambda t, a: 1.0 + 0.03 * math.sin(a * 5 + t * 7))
+    lathe(mb, stem_prof, 28, stem_col, rfn=lambda t, a: 1.0 + 0.03 * math.sin(a * 5 + t * 7), fine=3)
     # かさ（柄の途中には、つばを付けない。柄はまっすぐ、かさの裏へつながる）
     cap_prof = [(0.0, 4.85), (0.45, 4.8), (1.2, 4.74), (2.2, 4.66), (2.85, 4.62), (3.1, 4.72),
                 (3.12, 4.88), (2.95, 5.2), (2.55, 5.65), (1.9, 6.08), (1.0, 6.38), (0.0, 6.48)]
@@ -702,9 +880,9 @@ def make_mushroom_red():
         c = mixc(red_dark, red, sstep(0.0, 1.6, rr))
         c = mixc(c, orange, sstep(2.2, 3.1, rr))
         return c
-    lathe(mb, cap_prof, 56, cap_col, rfn=lambda t, a: 1.0 + 0.025 * math.sin(a * 5 + 1.0) + 0.015 * math.sin(a * 11))
+    lathe(mb, cap_prof, 56, cap_col, rfn=lambda t, a: 1.0 + 0.025 * math.sin(a * 5 + 1.0) + 0.015 * math.sin(a * 11), fine=2)
     # 白い斑点
-    top = cap_prof[6:]
+    top = [tuple(q) for q in round_curve(cap_prof, 2)[0]][12:]
     for i in range(22):
         t = rnd.uniform(0.08, 0.92)
         a = rnd.uniform(0, TAU)
@@ -723,7 +901,7 @@ def make_mushroom_brown():
         # 網目模様
         net = 0.5 + 0.5 * math.sin(a * 14 + p.z * 6) * math.sin(a * 14 - p.z * 6)
         return scalec(c, 0.94 + 0.08 * net)
-    lathe(mb, stem_prof, 28, stem_col)
+    lathe(mb, stem_prof, 28, stem_col, fine=2)
     cap_prof = [(0.0, 2.55), (0.8, 2.5), (1.7, 2.45), (2.2, 2.5), (2.35, 2.7), (2.25, 3.05), (1.85, 3.45),
                 (1.1, 3.75), (0.0, 3.85)]
 
@@ -733,7 +911,7 @@ def make_mushroom_brown():
             return mixc(hexc("#e6cf73"), hexc("#d4b65a"), sstep(0.6, 2.0, rr))
         c = mixc(hexc("#7f4f2a"), hexc("#a8703f"), sstep(0.0, 2.2, rr))
         return scalec(c, 0.95 + 0.07 * noise.noise(p * 2.0))
-    lathe(mb, cap_prof, 48, cap_col, rfn=lambda t, a: 1.0 + 0.03 * math.sin(a * 4 + 2.0))
+    lathe(mb, cap_prof, 48, cap_col, rfn=lambda t, a: 1.0 + 0.03 * math.sin(a * 4 + 2.0), fine=2)
     return build(mb, "Mushroom_Brown")
 
 
@@ -773,15 +951,23 @@ def make_mushroom_cluster():
 def make_mushroom_glow():
     mb = MB()
     stem_prof = [(0.0, -0.2), (0.42, -0.2), (0.45, 0.3), (0.32, 1.0), (0.26, 1.9), (0.0, 1.95)]
-    lathe(mb, stem_prof, 18, lambda t, a, p: mixc(hexc("#bfe7f2"), hexc("#e8fbff"), t))
+    # 柄：根もとは青く、上ほど明るい。かさの裏は明るく、ふちに光る点がならぶ
+    lathe(mb, stem_prof, 18, lambda t, a, p: mixc(hexc("#4f9fc4"), hexc("#d8f6ff"), sstep(0.0, 1.7, p.z)), fine=2)
     prof = [(0.0, 1.8), (0.6, 1.75), (1.15, 1.72), (1.25, 1.85), (1.05, 2.15), (0.6, 2.42), (0.0, 2.52)]
 
     def cc(t, a, p):
         rr = math.hypot(p.x, p.y)
         if t < 0.35:
-            return scalec(hexc("#9fefff"), 0.85 + 0.15 * math.cos(a * 40))
-        return mixc(hexc("#3fb6ff"), hexc("#a6fbff"), sstep(0.3, 1.2, rr))
-    lathe(mb, prof, 32, cc)
+            return scalec(mixc(hexc("#d8fbff"), hexc("#6fd6f2"), sstep(0.3, 1.1, rr)), 0.84 + 0.16 * math.cos(a * 18))
+        c = mixc(hexc("#1f78c8"), hexc("#58d0f2"), sstep(0.2, 1.1, rr))
+        return mixc(c, hexc("#c8fbff"), sstep(1.08, 1.24, rr) * 0.8)
+    lathe(mb, prof, 36, cc, fine=3)
+    # かさの上の、明るい点
+    rnd = random.Random(21)
+    for i in range(9):
+        t, a = rnd.uniform(0.1, 0.8), TAU * (i * 0.382 % 1.0)
+        p, nrm = cap_point([tuple(q) for q in round_curve(prof, 3)[0]][9:], t, a)
+        add_spot(mb, p, nrm, rnd.uniform(0.07, 0.15), hexc("#c8fbff"), rnd, height=0.02)
     return build(mb, "Mushroom_Glow")
 
 
@@ -1675,19 +1861,58 @@ def make_dandelion_puff(name, seed):
 
 
 def make_moss(name, seed):
+    """コケのかたまり：でこぼこのクッションに、星のような小さな葉がびっしり（ふちも、ぎざぎざ）"""
     rnd = random.Random(seed)
     mb = MB()
-    for i in range(7):
-        a = rnd.uniform(0, TAU)
-        r = rnd.uniform(0, 0.55) if i else 0
-        c = Vector((math.cos(a) * r, math.sin(a) * r, -0.05))
-        rad = rnd.uniform(0.25, 0.45)
-        off = Vector((rnd.uniform(0, 50), rnd.uniform(0, 50), 0))
+    lobes = [(0.0, 0.0, 0.5, 0.3)]
+    for i in range(6):
+        a = TAU * i / 6 + rnd.uniform(-0.35, 0.35)
+        r = rnd.uniform(0.35, 0.62)
+        lobes.append((math.cos(a) * r, math.sin(a) * r, rnd.uniform(0.24, 0.4), rnd.uniform(0.16, 0.27)))
+    dark, mid, tip = hexc("#3f7430"), hexc("#6fa845"), hexc("#b4dc68")
 
-        def mc(n, off=off):
-            k = 0.5 + 0.5 * noise.noise(n * 3 + off)
-            return with_alpha(mixc(hexc("#4f8a36"), hexc("#9ccd5a"), k * sstep(-0.2, 0.8, n.z)), 0.3)
-        uv_sphere(mb, c, rad, mc, seg=12, rings=7, scale=Vector((1, 1, 0.55)))
+    def height(x, y):
+        h = 0.0
+        for lx, ly, lr, lh in lobes:
+            q = 1.0 - ((x - lx) ** 2 + (y - ly) ** 2) / (lr * lr)
+            if q > 0.0:
+                h = max(h, lh * math.sqrt(q))
+        return h
+
+    def edge(a):
+        r = 1.05
+        while r > 0.05 and height(math.cos(a) * r, math.sin(a) * r) <= 0.0:
+            r -= 0.02
+        return r
+    seg, rad = 30, 6
+    rings = [[mb.v(Vector((0, 0, height(0, 0) - 0.05)), with_alpha(mid, 0.2))]]
+    for k in range(1, rad + 1):
+        ring = []
+        for j in range(seg):
+            a = TAU * j / seg
+            r = edge(a) * (k / rad) ** 0.8
+            x, y = math.cos(a) * r, math.sin(a) * r
+            h = height(x, y) if k < rad else 0.0
+            bump = 0.022 * noise.noise(Vector((x * 9, y * 9, seed))) if k < rad else -0.02
+            c = mixc(dark, mid, clamp01(h / 0.26 + 0.5 * noise.noise(Vector((x * 5, y * 5, 3.0 + seed)))))
+            ring.append(mb.v(Vector((x, y, h + bump - 0.05)), with_alpha(c, 0.2)))
+        rings.append(ring)
+    connect_rings(mb, list(reversed(rings)))
+    # 小さな葉：3 枚ずつ、上と外へ。先ほど明るい
+    for i in range(70):
+        a, u = TAU * (i * 0.381966 % 1.0), math.sqrt((i + 0.5) / 70)
+        r = edge(a) * u * 0.98
+        x, y = math.cos(a) * r, math.sin(a) * r
+        b = Vector((x, y, height(x, y) - 0.06))
+        out = Vector((x * 0.9, y * 0.9, 0.75)).normalized()
+        for q in range(3):
+            th = a * 3.0 + TAU * q / 3
+            d = (out + 0.75 * Vector((math.cos(th), math.sin(th), 0.0))).normalized()
+            side = d.cross(out)
+            side = side.normalized() * 0.026 if side.length > 1e-4 else Vector((0.026, 0, 0))
+            ln = rnd.uniform(0.1, 0.16)
+            k0 = with_alpha(mixc(dark, mid, 0.6), 0.25)
+            mb.f(mb.v(b - side, k0), mb.v(b + side, k0), mb.v(b + d * ln, with_alpha(mixc(mid, tip, rnd.uniform(0.5, 1.0)), 0.4)))
     return build(mb, name)
 
 
@@ -1927,15 +2152,12 @@ def make_puffball(name="Mushroom_Puffball"):
     mb = MB()
     # 洋なしの形：下は細い柄のよう（しわのある根もと）で、上がまるくふくらむ
     base = [(0.0, 0.0), (0.4, 0.0), (0.46, 0.14), (0.56, 0.32), (0.78, 0.55), (0.92, 0.86), (0.9, 1.18), (0.66, 1.46), (0.26, 1.6), (0.0, 1.58)]
-    prof = []
-    for (r0, z0), (r1, z1) in zip(base, base[1:]):
-        for k in range(6):
-            prof.append((lerp(r0, r1, k / 6), lerp(z0, z1, k / 6)))
-    prof.append(base[-1])
+    prof = [(max(0.0, q.x), q.y) for q in round_curve(base, 5)[0]]
+    prof[0], prof[-1] = base[0], base[-1]
 
     def wart(p):
         # 上半分に、とがった小さないぼ（さわると落ちる）
-        return sstep(0.25, 0.55, noise.noise(p * 11.0 + Vector((3, 1, 0)))) * sstep(0.4, 0.9, p.z)
+        return sstep(0.1, 0.5, noise.noise(p * 7.0 + Vector((3, 1, 0)))) * sstep(0.4, 0.9, p.z)
 
     def col(t, a, p):
         c = mixc(hexc("#c4ae86"), hexc("#f2e6cc"), sstep(0.1, 1.0, p.z))
@@ -1944,7 +2166,7 @@ def make_puffball(name="Mushroom_Puffball"):
             c = mixc(c, hexc("#b8a27a"), 0.5 * sstep(0.6, 0.9, abs(math.sin(math.atan2(p.y, p.x) * 9))))   # 根もとの、たてのしわ
         hole = sstep(0.3, 0.05, math.hypot(p.x, p.y)) * sstep(1.4, 1.58, p.z)
         return mixc(c, hexc("#6d5a3e"), hole)
-    lathe(mb, prof, 48, col, rfn=lambda t, a: 1.0 + 0.04 * math.sin(a * 3 + 1.0) + 0.05 * wart(Vector((math.cos(a), math.sin(a), lerp(0.0, 1.6, t)))))
+    lathe(mb, prof, 56, col, rfn=lambda t, a: 1.0 + 0.04 * math.sin(a * 3 + 1.0) + 0.05 * wart(Vector((math.cos(a), math.sin(a), lerp(0.0, 1.6, t)))))
     return build(mb, name)
 
 

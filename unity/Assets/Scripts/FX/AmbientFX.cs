@@ -173,8 +173,10 @@ namespace Shakutori
             {
                 Vector3 side = Vector3.ProjectOnPlane(Random.onUnitSphere, normal);
                 if (side.sqrMagnitude < 1e-4f) continue;
-                ep.position = pos + normal * 0.03f + side.normalized * 0.1f;
-                ep.velocity = side.normalized * Random.Range(0.5f, 1.4f) * (0.5f + strength) + normal * Random.Range(0.05f, 0.4f);
+                // つぶの大きさの分だけ、面からはなす（まるいつぶが、地面で半分に切れて見えないように）
+                ep.startSize = Random.Range(0.1f, 0.2f) * (0.8f + 0.6f * strength);
+                ep.position = pos + normal * (ep.startSize * 0.55f) + side.normalized * 0.1f;
+                ep.velocity = side.normalized * Random.Range(0.5f, 1.4f) * (0.5f + strength) + normal * Random.Range(0.35f, 0.8f);
                 ep.applyShapeToPosition = false;
                 _dust.Emit(ep, 1);
             }

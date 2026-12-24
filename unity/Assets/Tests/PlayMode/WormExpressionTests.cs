@@ -31,12 +31,15 @@ namespace Shakutori.Tests
             yield return WaitUntil(() => Worm.BlinkAmount < 0.1f, 2f, "目をあける");
             // 目線：見る物の方へ、目の光が動く
             Vector3 right = Vector3.Cross(Worm.body.HeadUp, Worm.body.HeadForward);
+            // （まず目が動き、首と体があとから追いつくと、目は、まん中へもどっていく）
             Worm.LookAt(Worm.body.HeadCenter + right * 3f, 3f, false);
-            yield return Seconds(0.8f);
-            Assert.Greater(Worm.Gaze.x, 0.3f, "右を見る");
+            float eye = 0f;
+            for (float t = 0f; t < 0.8f; t += Time.deltaTime) { yield return null; eye = Mathf.Max(eye, Worm.Gaze.x); }
+            Assert.Greater(eye, 0.3f, "右を見る");
             Worm.LookAt(Worm.body.HeadCenter - right * 3f, 3f, false);
-            yield return Seconds(0.8f);
-            Assert.Less(Worm.Gaze.x, -0.3f, "左を見る");
+            eye = 0f;
+            for (float t = 0f; t < 0.8f; t += Time.deltaTime) { yield return null; eye = Mathf.Min(eye, Worm.Gaze.x); }
+            Assert.Less(eye, -0.3f, "左を見る");
             // うれしいと、口をあける（あいた口がえがかれる）
             Worm.Cheer(1f);
             yield return Seconds(0.25f);

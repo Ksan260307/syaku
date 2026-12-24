@@ -91,16 +91,14 @@ namespace Shakutori
         public Vector3? AutoWalkTarget { get; set; }
 
         /// <summary>「あたらしくなったこと」の版（ふえたら、タイトルで一度だけ見せる）。</summary>
-        public const int NewsVersion = 1;
+        public const int NewsVersion = 2;
         public const string NewsText =
-            "・地図をホイールや 2 本指で拡大・ドラッグで移動。◎ で、いまいる所がまん中に\n" +
-            "・地図に、集めたしずくの点と、カメラの向き。エリアのボタンに、めぐった割合\n" +
-            "・図鑑に「まだ」のしぼりこみと、見つけた数。しぐさの観察の点（●●○）\n" +
-            "・設定：全体の音量・明るさ・ミニマップの大きさ・いきものの声の字幕・左きき・タッチボタンの大きさ\n" +
-            "・タイトルの「せってい」・PlayStation／Switch のボタンの名前\n" +
-            "・写真モードで写真をとって保存・セピアやモノクロのいろ・しゃくとりむしをかくす\n" +
-            "・背伸びをつづけると、近くのしずくの目じるし。名所で、まわりのしずくの数\n" +
-            "・きろくに、泳いだ回数・遊んだ日・さいきんのおしらせ。記録のファイルの書き出し・読みこみ";
+            "・平らな所で糸のボタン（Space）を押すと、ぴょんと跳べます。長押しでためると、もっと高く\n" +
+            "・壁へ跳ぶと、しがみつく。キノコの上で弾む瞬間に押していると、もっと高く弾む\n" +
+            "・押したらすぐ歩きだし、頭が先に行きたい方を向く。歩いている途中でも曲がれる\n" +
+            "・がけのふちで落ちかけても、糸のボタンでぶら下がれる\n" +
+            "・しゃくとりむしと、いきものたちのすがたを作りなおし。首としっぽが、なめらかに動く\n" +
+            "・木の年輪、松の葉、貝がら、プレゼントなど、すべてのエリアの物をきれいに";
 
         /// <summary>タイトルで、まだ見ていなければ「あたらしくなったこと」を一度だけ見せる。見せたら true。</summary>
         public bool ShowNewsOnce()
@@ -144,6 +142,9 @@ namespace Shakutori
         public static readonly string[] Tips =
         {
             "壁を登っているときに糸ボタンを押すと、はなれて落ちられます。",
+            "平らな所で糸ボタンを押すと、ぴょんと跳べます。長押しでためると、もっと高く遠くへ。",
+            "キノコのかさの上に跳びのって、弾む瞬間に糸ボタンを押していると、もっと高く弾めます。",
+            "壁へ向かって跳ぶと、そのまましがみついて登れます。",
             "高いところで糸を出すと、ぶら下がってゆっくりおりられます。",
             "「ねらう」で好きな場所に糸を飛ばして、たぐり寄せられます。",
             "背伸び中にスティックをたおすと、上半身だけで見まわせます。",
@@ -1785,7 +1786,7 @@ namespace Shakutori
                     (new[] { "R スティック" }, "見まわす"),
                     (new[] { "RT" }, "はやく"),
                     (new[] { "Y" }, "背伸び（長押し）"),
-                    (new[] { "A" }, "糸でおりる / 壁ではなれる"),
+                    (new[] { "A" }, "跳ぶ（長押しで高く） / ふちで糸"),
                     (new[] { "LT" }, "糸をねらって発射"),
                     (new[] { "L3" }, "ゆっくり歩き（切りかえ）"),
                     (new[] { "X" }, "図鑑"),
@@ -1808,7 +1809,7 @@ namespace Shakutori
                     (new[] { "ホイール" }, "ズーム"),
                     (new[] { "Shift" }, "はやく"),
                     (new[] { "E" }, "背伸び（長押し）"),
-                    (new[] { "Space" }, "糸でおりる / 壁ではなれる"),
+                    (new[] { "Space" }, "跳ぶ（長押しで高く） / ふちで糸"),
                     (new[] { "F" }, "糸をねらって発射（右クリックでも）"),
                     (new[] { "Ctrl" }, "ゆっくり歩き（押している間）"),
                     (new[] { "X" }, "カメラを後ろへ"),
@@ -1853,7 +1854,7 @@ namespace Shakutori
                     ("右側をすばやく2回タップ", "カメラを後ろへもどす"),
                     ("はやく", "はやく這う（切り替え）"),
                     ("背伸び", "背伸びして見わたす"),
-                    ("糸", "ボタンの字が、いま押すとできることに変わります。がけのふちで「糸でぶら下がる」・ぶら下がり中は「長押しでのぼる」・落ちている間は「糸でつかまる」・壁では「はなれる」（平らな所では、うすくなって使えません）"),
+                    ("糸", "ボタンの字が、いま押すとできることに変わります。平らな所では「ぴょんと とぶ」（長押しでためて、高く）・がけのふちで「糸でぶら下がる」・ぶら下がり中は「長押しでのぼる」・落ちている間は「糸でつかまる」・壁では「はなれる」"),
                     ("糸でねらう", "画面のまん中に糸を発射してたぐる"),
                     ("地図ボタン", "地図・エリア移動（地図は 2 本指で拡大・ドラッグで移動・◎ でいまいる所へ）"),
                     ("本のボタン", "いきもの図鑑・きせかえ"),
@@ -1867,7 +1868,8 @@ namespace Shakutori
                     ("LB / RB", "ズーム"),
                     ("RT", "はやく這う"),
                     ("Y（長押し）", "背伸びして見わたす"),
-                    ("A", "糸を出してぶら下がる"),
+                    ("A", "ぴょんと跳ぶ（長押しでためて、高く）"),
+                    ("A（がけのふちで）", "糸を出してぶら下がる"),
                     ("A（長押し）", "ぶら下がり中に糸をのぼる"),
                     ("LT", "糸をねらって発射・たぐり寄せる"),
                     ("R スティック押しこみ", "カメラを後ろへもどす"),
@@ -1885,7 +1887,8 @@ namespace Shakutori
                     ("ホイール", "ズーム"),
                     ("Shift", "はやく這う"),
                     ("E（長押し）", "背伸びして見わたす"),
-                    ("Space", "糸を出してぶら下がる"),
+                    ("Space", "ぴょんと跳ぶ（長押しでためて、高く）"),
+                    ("Space（がけのふちで）", "糸を出してぶら下がる"),
                     ("Space（長押し）", "ぶら下がり中に糸をのぼる"),
                     ("Space（壁で）", "はなれて落ちる（落ちる途中でもう一度で糸）"),
                     ("F / 右クリック", "糸をねらって発射・たぐり寄せる"),
@@ -3270,14 +3273,15 @@ namespace Shakutori
         /// タッチの「糸」ボタンに出す字（上の小さな字・大きな字）と、ようす（0 = いまは使えない、1 = 使える、2 = いまが使いどき）。
         /// 糸ボタンは場面で役目がかわるので、押すとどうなるかを、そのまま字で見せる。
         /// </summary>
-        public static (string top, string main, int state) SilkButton(bool reeling, bool hanging, bool falling, bool canCatch, bool canDrop, bool steep)
+        public static (string top, string main, int state) SilkButton(bool reeling, bool hanging, bool falling, bool canCatch, bool canDrop, bool steep, bool canHop = true)
         {
             if (reeling) return ("糸を", "はなす", 1);              // ねらった糸をたぐっている途中：やめて落ちる
             if (hanging) return ("長押しで", "のぼる", 1);          // ぶら下がり中：長押しで糸をのぼる
             if (falling) return canCatch ? ("糸で", "つかまる", 2) : ("", "糸", 0);
             if (canDrop) return ("糸で", "ぶら下がる", 2);          // がけのふち
             if (steep) return ("壁から", "はなれる", 1);            // 壁や裏側：はなれて落ちる
-            return ("がけのふちで", "糸", 0);                        // 平らな所では使えない（がけのふちで使う）
+            if (canHop) return ("ぴょんと", "とぶ", 1);              // 平らな所：跳ぶ（長押しでためる）
+            return ("がけのふちで", "糸", 0);                        // いまは使えない（がけのふちで使う）
         }
 
         /// <summary>タッチの「糸」ボタンの字（テスト用）。</summary>
@@ -3886,7 +3890,7 @@ namespace Shakutori
             if (_silkLabel != null && _worm != null)
             {
                 var (top, main, st) = SilkButton(_worm.IsReeling, _worm.State == InchwormController.Mode.Hang, _worm.IsFalling,
-                    _worm.CanCatchWithSilk, _worm.CanDropSilk, _worm.OnSteepSurface);
+                    _worm.CanCatchWithSilk, _worm.CanDropSilk, _worm.OnSteepSurface, _worm.CanHop || _worm.IsCoiling);
                 if (_silkLabel.text != main)
                 {
                     _silkLabel.text = main;
@@ -3918,6 +3922,8 @@ namespace Shakutori
                     SetPrompt(KeyName("silk"), "はなす");
                 else if (_worm.IsSwimming)
                     SetPrompt("", "スティックで、岸や浮いた葉まで泳ぐ");
+                else if (_worm.IsHopping)
+                    SetPrompt("", "");
                 else if (_worm.IsFalling && !_worm.CanCatchWithSilk)
                     SetPrompt(KeyName("stand"), "押しつづけると、体を広げて、ふわっと");
                 else if (_worm.IsFalling)

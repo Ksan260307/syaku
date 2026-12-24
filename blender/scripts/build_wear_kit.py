@@ -33,7 +33,7 @@ def parse_args():
     return fbx, icons
 
 
-HEAD = Vector((0.0, HEAD_C, 0.007))                 # 頭のまん中（しゃくとりむしのメッシュの座標）
+HEAD = Vector((0.0, HEAD_C, kit.HEAD_Z))                 # 頭のまん中（しゃくとりむしのメッシュの座標）
 EYE_DIR = Vector((0.62, 0.66, 0.42)).normalized()   # 頭のまん中から右の目へ（make_inchworm と同じ）
 HAIR_ROOT = Vector((0.0, -0.004, 0.058))            # ぴょこんげの付け根（ゆれるときの支点）
 
@@ -413,18 +413,40 @@ def recolor_worm(ob, params):
 
 
 def bend_omega(ob):
-    """まっすぐな体を、Ω の字に曲げる（絵のため）"""
+    """まっすぐな体を、Ω の字に曲げて、首から先は顔を起こす（絵のため）"""
     me = ob.data
+
+    def frame(s):
+        s1 = min(1.0, max(0.0, s))
+        dz = 0.3 * 1.3 * math.pi * math.cos(math.pi * s1) * max(1e-4, math.sin(math.pi * s1)) ** 0.3
+        t = Vector((0, 0.62, dz)).normalized()
+        return Vector((0, 0.62 * s, 0.3 * math.sin(math.pi * s1) ** 1.3)), t, Vector((0, -t.z, t.y))
+
+    neck = 0.862
+    np, nt, nu = frame(neck)
     for v in me.vertices:
         x, s, z = v.co.x, v.co.y, v.co.z
-        cy = 0.62 * s
-        cz = 0.3 * math.sin(math.pi * min(1.0, max(0.0, s))) ** 1.3
-        dy = 0.62
-        dz = 0.3 * 1.3 * math.pi * math.cos(math.pi * s) * max(1e-4, math.sin(math.pi * s)) ** 0.3
-        t = Vector((0, dy, dz)).normalized()
-        up = Vector((0, -t.z, t.y))
-        p = Vector((x, cy, cz)) + up * z
-        v.co = p
+        c, t, up = frame(s)
+        p = c + up * z
+        w = sstep(0.835, 0.885, s)
+        if w > 0.0:
+            # 首から先は、まっすぐな頭のまま、うわむきに回す（ゲームの InchwormBody.headPitch と同じ）
+            q = np + nt * (s - neck) + nu * z
+            q = np + Matrix.Rotation(math.radians(46.0), 3, "X") @ (q - np)
+            p = p.lerp(q, w)
+        v.co = Vector((x, p.y, p.z))
+    me.update()
+
+
+def fold_antennae(ob):
+    """ぼうしをかぶっているときは、触角を頭の中へしまう（ゲームの InchwormBody.antennaHide と同じ）"""
+    me = ob.data
+    col = me.color_attributes["Col"]
+    vidx = [0] * len(me.loops)
+    me.loops.foreach_get("vertex_index", vidx)
+    for li, vi in enumerate(vidx):
+        if abs(col.data[li].color[3] - kit.PART_ANTENNA) < 0.04:
+            me.vertices[vi].co = HEAD
     me.update()
 
 
@@ -459,8 +481,8 @@ def render_icons(icon_dir):
         worm = kit.make_inchworm()
         recolor_worm(worm, params)
         bend_omega(worm)
-        c = Vector((0.0, 0.31, 0.13))
-        cam.location = c + Vector((1.25, 0.25, 0.32))
+        c = Vector((0.0, 0.345, 0.135))
+        cam.location = c + Vector((1.22, 0.58, 0.34))
         cam.rotation_euler = (c - cam.location).to_track_quat("-Z", "Y").to_euler()
         cam.data.clip_start = 0.01
         scene.render.filepath = os.path.join(icon_dir, f"skin_{cid}.png")
@@ -474,8 +496,11 @@ def render_icons(icon_dir):
         maker = next(f for f in MAKERS if f.__name__ == MAKER_OF[mesh_name])
         acc = maker()
         acc.location = HEAD
-        c = HEAD + Vector((0.0, 0.0, 0.03))
-        cam.location = c + Vector((0.22, 0.27, 0.12))
+        acc.scale = [kit.WEAR_SCALE] * 3   # 小物は、もとの大きさの頭に合わせて作ってある
+        if maker in HATS:
+            fold_antennae(worm)
+        c = HEAD + Vector((0.0, 0.0, 0.03 * kit.WEAR_SCALE))
+        cam.location = c + Vector((0.22, 0.27, 0.12)) * kit.WEAR_SCALE
         cam.rotation_euler = (c - cam.location).to_track_quat("-Z", "Y").to_euler()
         scene.render.filepath = os.path.join(icon_dir, f"skin_{cid}.png")
         bpy.ops.render.render(write_still=True)

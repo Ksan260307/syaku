@@ -22,10 +22,10 @@ namespace Shakutori
         [Header("Gait")]
         [Range(0.6f, 1f)] public float extendRatio = 1f;   // 伸びるときは体をまっすぐ伸ばし切る
         [Range(0.2f, 0.6f)] public float loopRatio = 0.3f;
-        [Range(0.5f, 1f)] public float restRatio = 0.8f;
-        public float pullTime = 0.32f;
-        public float reachTime = 0.36f;
-        [Range(0.3f, 1f)] public float sprintTimeScale = 0.55f;
+        [Range(0.5f, 1f)] public float restRatio = 0.72f;  // 止まっているときは、少しちぢんで立つ（押したら、すぐ頭が前へ出られる）
+        public float pullTime = 0.26f;
+        public float reachTime = 0.3f;
+        [Range(0.3f, 1f)] public float sprintTimeScale = 0.6f;
         public float maxTurnDegrees = 70f;
 
         [Header("Silk")]
@@ -134,7 +134,8 @@ namespace Shakutori
         public bool IsReeling => State == Mode.Hang && _reeling;
         public bool IsFalling => State == Mode.Fall;
         /// <summary>落ちている途中で、いま糸を出せば、つかまれる（落ちはじめた所から、糸がとどく）。</summary>
-        public bool CanCatchWithSilk => State == Mode.Fall && _sinkTimer <= 0f && Vector3.Distance(_fallFrom.point, _fallPos) < silkRange;
+        public bool CanCatchWithSilk => State == Mode.Fall && _sinkTimer <= 0f && Vector3.Distance(_fallFrom.point, _fallPos) < silkRange
+                                        && (!_hopping || _fallFrom.point.y > _fallPos.y + 0.3f);   // 跳んでいるときは、がけから跳び出して下へ来たときだけ
         /// <summary>壁や裏側にいる（はなれて落ちられる）。</summary>
         public bool OnSteepSurface => State != Mode.Hang && State != Mode.Fall && ((_tail.normal + _head.normal).normalized.y < 0.55f);
 
@@ -335,6 +336,11 @@ namespace Shakutori
             _softReady = false;
             _softKick = Vector3.zero;
             _silkTension = 0f;
+            _gathered = false;   // のびて出てくるので、足をそろえて立ちなおす（前の場所でそろえた印が残ると、のびたまま立って、最初の一歩がおくれる）
+            _gathering = false;
+            _coiling = false;    // 跳ぶ「ため」の途中で場所をうつっても、前の場所へひきもどされない
+            _hopping = false;
+            _hopBufferAt = -99f;
         }
 
         public void Spawn(Vector3 point, Vector3 forward)
@@ -362,8 +368,8 @@ namespace Shakutori
         /// <summary>出てきたとき・もどったとき：ひと伸びして目をさます。</summary>
         void WakeUp()
         {
-            _wakeStart = Time.time;
-            _wakeUntil = Time.time + 0.9f;
+            _wakeStart = Time.time + 0.3f;   // 先に足をそろえて（GatherFeet）、いつでも歩きだせる形になってから、伸びをする
+            _wakeUntil = _wakeStart + 0.9f;
             _idleTime = 0f;
             // 移動したので、前の場所でしかけていた見わたし・きょろきょろはやめる
             _surveyUntil = -99f;
@@ -569,7 +575,8 @@ namespace Shakutori
             UpdateSpinDizzy(dt);
             UpdateProgress(dt, desired, wantsMove);
 
-            switch (State)
+            if (_coiling) UpdateCoil(dt, desired, mag);
+            else switch (State)
             {
                 case Mode.Idle: UpdateIdle(dt, desired, wantsMove, sprint); break;
                 case Mode.Pull: UpdatePull(dt, desired, wantsMove, sprint); break;
@@ -583,11 +590,16 @@ namespace Shakutori
             {
                 UpdateCanDrop();
                 UpdateSilkReady();
-                if (InputEnabled && GameInput.SilkPressed && !_standRequested && _pending == PendingFall.None)
+                // ふちでのり出して、落ちかけているときも、押せば糸でぶら下がる
+                bool leaning = _pending == PendingFall.WalkOff && CanDropSilk;
+                if (InputEnabled && GameInput.SilkPressed && !_standRequested && (_pending == PendingFall.None || leaning) && !_coiling)
                 {
+                    if (leaning) _pending = PendingFall.None;
                     if (CanDropSilk) StartHang();
                     else if (OnSteepSurface) LetGo();   // 壁や裏側では、はなれて落ちる
+                    else if (CanHop) BeginCoil();       // 平らな所では、ぴょんと跳ぶ
                 }
+                else if (InputEnabled && Time.time - _hopBufferAt < 0.2f && !_coiling && CanHop) BeginCoil();   // 着地の少し前に押してあった
                 UpdateBlocked(dt, desired, wantsMove);
                 UpdateSupport(dt);
                 UpdateReactions(dt, wantsMove);
@@ -621,6 +633,8 @@ namespace Shakutori
             ApplySoftBody(dt);
 
             UpdateEndure(dt);
+            UpdateNeck(dt);
+            UpdateGirth(dt);
             UpdateFace(dt);
             body.Apply(_curve);
             UpdateSilkLine(dt);
@@ -783,7 +797,7 @@ namespace Shakutori
                 _lookUntil = 0f;
                 _groomUntil = 0f;
                 _surveyUntil = 0f;
-                if (_rear < 0.35f && !WaitForSmallCreature())
+                if (_rear < 0.5f && !(GameInput.AutoMove.sqrMagnitude > 0.01f && WaitForSmallCreature()))   // （自分で動かしているときは、待たせない）
                 {
                     float D = Vector3.Distance(_tail.point, _head.point);
                     Vector3 hf = BodyDir(_head.point - _tail.point, _tail.normal, Heading);
@@ -792,11 +806,15 @@ namespace Shakutori
                     if (TurnBackFirst(off, hf, desired)) rearTarget = 0.42f;
                     // 後ろや横へ歩きだすとき（平らな所では 60 度、床と壁にまたがっているときは 100 度より大きくちがう）は、まずその場で頭をふり向けてから
                     else if (D < L * 0.55f || off > (FlatFooting ? 60f : 100f)) StartReach(desired, false, sprint);
+                    // ちぢんで立っていれば、押した瞬間に、頭から前へ出る
+                    else if (D < L * 0.88f && HeadFirst(desired, hf)) StartReach(desired, false, sprint);
                     else StartPull(sprint);
                 }
             }
             else
             {
+                // のびきって止まったら、尾を引きよせて、いつもの立ち方にもどる（次に押したとき、すぐ頭が出る）
+                if (GatherFeet()) return;
                 if (_standRequested) rearTarget = 1f;
                 else
                 {
@@ -937,7 +955,7 @@ namespace Shakutori
         }
 
         /// <summary>歩きはじめの一歩はゆっくり、3 歩目で本来の速さ。</summary>
-        public static float StartupTimeScale(int streak) => streak <= 0 ? 1.18f : streak == 1 ? 1.08f : 1f;
+        public static float StartupTimeScale(int streak) => streak <= 0 ? 1.1f : streak == 1 ? 1.05f : 1f;
 
         /// <summary>
         /// 面と進む向きによる一歩の時間の倍率：上り坂はゆっくり、ゆるい下りは少しはやく、急な下りは慎重に。
@@ -1105,6 +1123,8 @@ namespace Shakutori
             _to = tgt;
             _t = 0f;
             _pullEased = false;
+            _gathering = false;
+            BeginStepEase();
             Vector3 n = (_from.normal + _to.normal).normalized;
             float span = Vector3.Distance(_from.point, _to.point);
             // はやいときは、引き寄せをいっそうきびきびと。尾を運ぶ距離が短ければ、すばやく
@@ -1128,17 +1148,19 @@ namespace Shakutori
 
         void UpdatePull(float dt, Vector3 desired, bool wantsMove, bool sprint)
         {
-            _rear = Mathf.MoveTowards(_rear, 0f, dt * 4f);
+            if (!_gathering || wantsMove) _rear = Mathf.MoveTowards(_rear, 0f, dt * 4f);   // （見とれているときは、体を起こしたまま足をそろえる）
             _rearVel = 0f;
-            // 途中でスティックを離したら、残りをゆっくり引き寄せて止まる
-            if (!wantsMove && !_pullEased && _t < 0.7f)
+            // 途中でスティックを離したら、立ち方にもどる所まで尾を運んで止まる
+            if (!wantsMove && !_pullEased && !_gathering && _t < 0.7f)
             {
                 _pullEased = true;
-                _dur *= 1f + 0.3f * (1f - _t);
+                if (!StopPullShort()) _dur *= 1f + 0.3f * (1f - _t);
             }
-            _t += dt / _dur;
-            // 引き寄せる前に、一瞬だけ後ろへ踏んばる
-            float e = ShakuMath.Smoother01(_t) - 0.04f * Mathf.Sin(Mathf.PI * Mathf.Clamp01(_t / 0.22f));
+            UpdateStepEase(dt, wantsMove);
+            // 尾をそろえている途中で歩きだしたら、いそいで終える
+            _t += dt / _dur * (_gathering && wantsMove ? 2.2f : 1f);
+            // 引き寄せる前に、一瞬だけ後ろへ踏んばる（続けて歩いているときは、止まらずに流れるように）
+            float e = StepEase(_t) - 0.03f * (1f - _easeIn) * Mathf.Sin(Mathf.PI * Mathf.Clamp01(_t / 0.22f));
             Vector3 liftN = (_from.normal + _to.normal).normalized;
             Vector3 p = StepPath(_from.point, _to.point, e, Mathf.Clamp01(_t), _tailDrop, _from.normal) + liftN * Mathf.Sin(Mathf.PI * Mathf.Clamp01(e)) * _pullLift;
             _tail = new SurfacePoint(p, Vector3.Slerp(_from.normal, _to.normal, Mathf.Clamp01(e)).normalized);
@@ -1161,6 +1183,12 @@ namespace Shakutori
                     StartReach(desired, false, sprint);
                 }
                 else if (TakeTap(out var tap)) StartReach(tap, false, sprint);
+                else if (Vector3.Distance(_tail.point, _head.point) > 0.55f * L)
+                {
+                    State = Mode.Idle;
+                    _gathered = true;
+                    _settlePulse = Mathf.Max(_settlePulse, 0.7f);
+                }
                 else StartReach(Heading, true, sprint);
             }
         }
@@ -1322,9 +1350,14 @@ namespace Shakutori
             float rise = Vector3.Dot(tgt.point - _tail.point, n);
             if (rise > 0.05f) k *= 1f + Mathf.Min(rise, 0.6f) * 0.5f;
             _stepDown = rise < -0.05f && StepCornerClear(_head.point, tgt.point, n) ? -rise : 0f;
+            // 頭を運ぶ距離が短い一歩（歩きだし・着地のあと）は、すばやく・低く
+            float travel = Mathf.InverseLerp(0.2f * L, 0.62f * L, Vector3.Distance(_head.point, tgt.point));
+            k *= Mathf.Lerp(0.74f, 1f, travel);
             _dur = reachTime * k;
             _settling = settle;
-            float lift = settle ? 0.12f : 0.24f;
+            _gathered = false;
+            BeginStepEase();
+            float lift = settle ? 0.12f : Mathf.Lerp(0.15f, 0.24f, travel);
             if (rise > 0.05f) lift += Mathf.Min(rise, 0.6f) * 0.6f / L;
             else if (rise < -0.05f) lift *= 0.7f;                  // 下りは低く
             if (!settle && _stepStreak == 0) lift *= 1.3f;         // 歩きだしの一歩は、頭を高く上げて行き先を見る
@@ -1342,6 +1375,7 @@ namespace Shakutori
             }
             LastReachDistance = Vector3.Distance(_tail.point, tgt.point);
             _reachDesired = _desiredNow;
+            _reachGo = go.normalized;
             _brakeShort = false;
             _reachSlope = n.y > 0.5f ? Vector3.Dot(go.normalized, Vector3.up) : 0f;
             // 頭の通り道に出っぱりがあれば、それをこえる高さに
@@ -1443,7 +1477,7 @@ namespace Shakutori
 
         void UpdateReach(float dt, Vector3 desired, bool wantsMove, bool sprint)
         {
-            _rear = Mathf.MoveTowards(_rear, 0f, dt * 4f);
+            _rear = Mathf.MoveTowards(_rear, 0f, dt * (wantsMove ? 6.5f : 4f));   // きょろきょろしていても、押されたらすぐ体を下ろして歩きだす
             _rearVel = 0f;
             // 伸びている途中でスティックを逆に倒したら、頭を引っこめてブレーキ
             // （伸びはじめたときから、スティックの向きが本当に変わったときだけ。床と壁の角では、同じ向きのスティックでも
@@ -1455,7 +1489,7 @@ namespace Shakutori
                 if (rd.sqrMagnitude > 1e-4f && dd.sqrMagnitude > 1e-4f && Vector3.Angle(rd, dd) > 150f)
                 {
                     var back = _from;
-                    StartSmallReach(back, 0.2f, 0.06f);
+                    StartSmallReach(back, 0.13f, 0.06f);
                     _from = _head;
                     _to = back;
                     _braking = true;
@@ -1464,10 +1498,12 @@ namespace Shakutori
             }
             // 伸びている途中で手をはなしたら、残りを短くして、ゆっくり縮めて止まる
             if (!_settling) BrakeReach(wantsMove);
+            UpdateStepEase(dt, wantsMove && !_settling);
+            SteerReach(dt, desired, wantsMove);
             _t += dt / _dur;
             // 頭を少し上げてから前へ（行き先をさぐる）
-            float tm = Mathf.Clamp01((_t - 0.08f) / 0.92f);
-            float e = ShakuMath.Smoother01(tm);
+            float tm = Mathf.Clamp01((_t - 0.03f) / 0.97f);
+            float e = StepEase(tm);
             Vector3 liftN = (_from.normal + _to.normal).normalized;
             float lift = Mathf.Pow(Mathf.Sin(Mathf.PI * Mathf.Clamp01(_t)), 0.75f) * _reachLift * L;
             Vector3 p = StepPath(_from.point, _to.point, e, tm, _stepDown, _tail.normal);
@@ -1476,7 +1512,7 @@ namespace Shakutori
                 // 曲がるときは、頭が尾のまわりを弧をえがいて動く
                 Vector3 pivot = _tail.point;
                 // 頭が先に向きを変えて（首ふり）、体があとから追う
-                float eArc = ShakuMath.Smoother01(Mathf.Clamp01(tm * 1.3f));
+                float eArc = ShakuMath.Smooth01(Mathf.Clamp01(tm * 1.25f));
                 Vector3 arc = pivot + Vector3.Slerp(_from.point - pivot, _to.point - pivot, eArc);
                 p = Vector3.Lerp(p, arc, _arcBlend);
             }
@@ -1648,6 +1684,7 @@ namespace Shakutori
             breathe += MoodBreathe();
             breathe += SurfaceBreathe();
             breathe += ClimbBreathe();
+            breathe -= 0.04f * CoilAmount;                                    // 跳ぶ前に、ぐっと低く
             breathe += ReactBreathe();
             breathe += AimBreathe();   // ねらっているときは、身がまえる
 
@@ -1796,7 +1833,9 @@ namespace Shakutori
             {
                 Vector3 p = c.pos[k];
                 Vector3 u = c.up[k];
-                const float probe = 0.3f;
+                float probe = 0.3f;
+                // 急な段で体が折りかえして、背中が下を向いた所は、足場の面の向きでさがす（背中の向きでは、足もとの岩が見つからない）
+                if (Vector3.Dot(u, surfaceUp) < -0.2f) { u = surfaceUp; probe = 0.2f; }
                 if (SurfaceProbe.Raycast(p + u * probe, -u, probe + Rad, out var hit))
                 {
                     float clear = Vector3.Dot(p - hit.point, hit.normal);
@@ -1807,6 +1846,7 @@ namespace Shakutori
             for (int k = 1; k < n - 1; k++) _smooth[k] = (_push[k - 1] + _push[k] * 2f + _push[k + 1]) * 0.25f;
             for (int k = 1; k < n - 1; k++)
                 c.pos[k] += _push[k].sqrMagnitude > _smooth[k].sqrMagnitude ? _push[k] : _smooth[k];
+            if (surfaceUp.y > 0.35f) PushOutSideways(c, surfaceUp);
             // 上にかぶさる物（坂にのった岩の下・ひさし）があれば、Ω のこぶをその下へおさめる（岩の中へつき出さない）。
             // 下の面へは、しずめない
             bool any = false;
@@ -1833,6 +1873,44 @@ namespace Shakutori
                     c.pos[k] += _push[k].sqrMagnitude > _smooth[k].sqrMagnitude ? _push[k] : _smooth[k];
             }
             c.RecomputeTangents();
+        }
+
+        /// <summary>
+        /// 岩や幹のわきを通るとき、体が横から中へ入っていれば、横へおし出す（上からのレイでは、背の高い物の中は分からない）。
+        /// 尾から頭へ、体にそって短いレイをつないで、立った面をつきぬけた所をさがす。
+        /// </summary>
+        void PushOutSideways(BodyCurve c, Vector3 up)
+        {
+            int n = c.Count;
+            bool any = false;
+            _push[0] = _push[n - 1] = Vector3.zero;
+            Vector3 prev = c.pos[0];
+            for (int k = 1; k < n - 1; k++)
+            {
+                _push[k] = Vector3.zero;
+                Vector3 p = c.pos[k], d = p - prev;
+                float len = d.magnitude;
+                if (len > 1e-5f && Physics.Raycast(prev, d / len, out var hit, len, ShakuConst.SurfaceMask, QueryTriggerInteraction.Ignore))
+                {
+                    Vector3 side = Vector3.ProjectOnPlane(hit.normal, up);
+                    if (side.sqrMagnitude > 0.5f)   // 45 度より立った面だけ（足もとの面は、上でおし上げてある）
+                    {
+                        side.Normalize();
+                        float need = Vector3.Dot(hit.point - p, hit.normal) / Vector3.Dot(side, hit.normal) + 0.5f * Rad;
+                        if (need > 0f && need < 3.5f * Rad)
+                        {
+                            _push[k] = side * need;
+                            p += _push[k];
+                            any = true;
+                        }
+                    }
+                }
+                prev = p;
+            }
+            if (!any) return;
+            for (int k = 1; k < n - 1; k++) _smooth[k] = (_push[k - 1] + _push[k] * 2f + _push[k + 1]) * 0.25f;
+            for (int k = 1; k < n - 1; k++)
+                c.pos[k] += _push[k].sqrMagnitude > _smooth[k].sqrMagnitude ? _push[k] : _smooth[k];
         }
 
         // ------------------------------------------------------------------
@@ -2414,6 +2492,8 @@ namespace Shakutori
             _rebounded = false;
             _bounces = 0;
             _spinL = _fallSpinRate;
+            _coiling = false;
+            _hopping = false;
             BeginFallKind();
             _pending = PendingFall.None;
             Vector3 h = Vector3.ProjectOnPlane(velocity.sqrMagnitude > 0.01f ? velocity : Heading, Vector3.up);
@@ -2426,7 +2506,7 @@ namespace Shakutori
             IsBlocked = false;
             State = Mode.Fall;
             BeginTransition(0.22f);
-            Fell?.Invoke();
+            if (!_hopNext) Fell?.Invoke();
         }
 
         void UpdateFall(float dt, Vector3 desired, float mag)
@@ -2437,12 +2517,14 @@ namespace Shakutori
                 UpdateWater(dt);
                 return;
             }
+            UpdateHop();
             // 落ちながら Space で糸を出すと、はなれた場所にぶら下がれる
-            if (InputEnabled && GameInput.SilkPressed && _fallTime > 0.08f && Vector3.Distance(_fallFrom.point, _fallPos) < silkRange)
+            if (InputEnabled && GameInput.SilkPressed && _fallTime > 0.08f && CanCatchWithSilk)
             {
                 CatchWithSilk();
                 return;
             }
+            if (_hopping && GameInput.SilkPressed) _hopBufferAt = Time.time;   // 着地したら、すぐまた跳ぶ
             // 地面が近づくと体を開いて着地にそなえる（開くと空気をうけて、少しゆっくりに）
             float groundDist = SurfaceProbe.Raycast(_fallPos, Vector3.down, 1.6f, out var belowHit) ? belowHit.distance : 9f;
             // 水面が近づいても、体を広げて着水にそなえる
@@ -2499,7 +2581,8 @@ namespace Shakutori
                 air *= 1.3f;
             }
             // 手をはなした直後は空中で向きを変えやすく、だんだんきかなくなる
-            Vector3 control = Vector3.ProjectOnPlane(desired, Vector3.up) * mag * Mathf.Lerp(2f, 0.8f, Mathf.Clamp01(_fallTime / 0.6f)) * (_gliding ? 1.7f : 1f);
+            Vector3 control = Vector3.ProjectOnPlane(desired, Vector3.up) * mag * Mathf.Lerp(2f, 0.8f, Mathf.Clamp01(_fallTime / 0.6f)) * (_gliding ? 1.7f : 1f)
+                              * (_hopping ? 2.2f : 1f);   // 自分で跳んだときは、空中でも向きを変えやすい
             Vector3 start = _fallPos;
             int steps = ShakuPhysics.Substeps(dt, out float h);
             for (int i = 0; i < steps; i++)
@@ -2548,7 +2631,19 @@ namespace Shakutori
                 Vector3 vtIn = Vector3.ProjectOnPlane(_fallVel - surfVel, hn), vtOut = Vector3.ProjectOnPlane(after - surfVel, hn);
                 float curlR = L / Mathf.Max(1f, CurlTotal());
                 _spinL = Mathf.Min(_spinL + (vtIn - vtOut).magnitude / curlR * 0.5f, 25f);
-                if (hn.y > 0.5f && rebound > BounceMinSpeed && _bounces < 5)
+                // 自分で跳んだときは、キノコの上でだけ弾む（石の上でも、ぴたっと着地できる）
+                bool springy = mat.restitution > 0.45f;
+                if (_hopping && springy && hn.y > 0.5f && InputEnabled && (GameInput.SilkHeld || Time.time - _hopBufferAt < 0.25f))
+                {
+                    // 弾む瞬間に押していると、もっと高く（トランポリン）
+                    after += hn * Mathf.Max(0f, Mathf.Clamp(vn * 1.12f, 4.6f, 6.6f) - rebound);
+                    rebound = Vector3.Dot(after - surfVel, hn);
+                    _hopBufferAt = -99f;
+                    _bounces = Mathf.Min(_bounces, 3);
+                    _fallTime = 0.07f;
+                    _hopStartY = Mathf.Max(_hopStartY, _fallPos.y);
+                }
+                if (hn.y > 0.5f && rebound > BounceMinSpeed && _bounces < 5 && (!_hopping || springy))
                 {
                     // 弾むほどの勢いがあれば、はね返る（キノコの上では、ぽよんぽよんと何度も）
                     _bounces++;
@@ -2658,6 +2753,17 @@ namespace Shakutori
             Vector3 rel = _fallVel - surfVel;   // 動く足場の上では、足場から見た速さ
             float speed = normalSpeed;           // 着地の強さは、面に垂直な速さで決まる（ななめにかすめるのは弱い）
             RecordImpact(speed, mat, tail.normal);
+            if (_hopping)
+            {
+                Vector3 face = _hangFacing;
+                // 体のまん中が当たった所に来るように、尾は少し後ろへつく
+                if (tail.normal.y > 0.6f && SurfaceProbe.Walk(tail, -ShakuMath.ProjectOnPlaneSafe(face, tail.normal, face).normalized, 0.4f * restRatio * L, out var behind, out _)
+                    && Vector3.Dot(behind.normal, tail.normal) > 0.9f && Mathf.Abs(Vector3.Dot(behind.point - tail.point, tail.normal)) < 0.12f)
+                    tail = behind;
+                Land(tail);
+                SettleHop(tail, speed, mat);
+                return;
+            }
             Vector3 f = Vector3.ProjectOnPlane(rel, tail.normal);
             if (f.sqrMagnitude < 0.01f) f = _hangFacing;
             // 坂に落ちたら、下り向きに体をそろえる
@@ -2739,6 +2845,11 @@ namespace Shakutori
             if (_swimming)
             {
                 BuildSwimTarget();
+                return;
+            }
+            if (_hopping)
+            {
+                BuildHopTarget();
                 return;
             }
             // 落ちはじめは体がのびていて、すぐにくるんと丸まる。回りながら落ちて、地面が近づくと体を開く
@@ -3132,6 +3243,7 @@ namespace Shakutori
             _stepDown = 0f;
             _reachSlope = 0f;
             _stepKind = 0;
+            _easeIn = _easeOut = 0f;
             State = Mode.Reach;
         }
 
@@ -3239,8 +3351,12 @@ namespace Shakutori
             get
             {
                 if (State == Mode.Hang) return _hangPos - Vector3.up * 0.35f;
+                // 跳んでいるときは、カメラは少しだけ上がる（跳んだ高さが、画面の中で見えるように）
+                if (State == Mode.Fall && _hopping) return new Vector3(_fallPos.x, Mathf.Lerp(_hopStartY, _fallPos.y, _fallPos.y > _hopStartY ? 0.45f : 1f) + 0.08f, _fallPos.z);
                 if (State == Mode.Fall) return _fallPos;
-                Vector3 c = Vector3.Lerp(_curve.Middle, _curve.Head, 0.35f);
+                // 歩いているときは、頭と尾のついている所のまん中を見る。体の輪（Ω）の上がり下がりではゆれない
+                Vector3 feet = Vector3.Lerp(_tail.point, _head.point, 0.6f) + (_tail.normal + _head.normal).normalized * 0.24f;
+                Vector3 c = Vector3.Lerp(feet, Vector3.Lerp(_curve.Middle, _curve.Head, 0.35f), Mathf.Clamp01(_rear));
                 return c + SurfaceUp * 0.12f + Vector3.up * 0.08f;
             }
         }

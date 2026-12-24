@@ -192,6 +192,14 @@ namespace Shakutori
                 fx.Burst(p + Vector3.up * 0.05f, 6, new Color(0.7f, 0.9f, 1f, 1f));
                 AudioManager.Instance?.Drip();
             };
+            // ぴょんと跳ぶ・着地する（落ちたのとはちがうので、落ちた回数には数えない）
+            worm.Hopped += power =>
+            {
+                AudioManager.Instance?.Hop(power);
+                fx.Dust(worm.TailPoint, worm.SurfaceUp, 0.08f + 0.18f * power, AreaProps.SoftGround(worm.TailPoint));
+                PlatformFerry()?.Push(worm.CenterPosition, 0.4f + 0.6f * power);
+            };
+            worm.HopLanded += OnHopLanded;
             worm.HitGround += OnHitGround;
             worm.Bounced += OnBounced;
             worm.Splashed += OnSplash;
@@ -1127,6 +1135,8 @@ namespace Shakutori
                 shown = ui.Tip("cliff", "がけの上では、糸を出してぶら下がればおりられます");
             else if (!string.IsNullOrEmpty(ui.GateHint))
                 shown = ui.Tip("tunnel", "トンネルやとびらをくぐると、となりの場所へ行けます");
+            else if (worm.CanHop && worm.HopCount == 0 && _playingFor > 25f)
+                shown = ui.Tip("hop", "平らな所で糸のボタンを押すと、ぴょんと跳べます。長押しでためると、もっと高く");
             else if (creatures != null && creatures.UndiscoveredNear(c, 12f, _tipNear, 1) > 0)
                 shown = ui.Tip("creature", "ミニマップの「？」は、まだ図鑑にのっていないいきもの。近づいてみよう");
             else if (collectibles.DiscoveredPlaces >= 2)
@@ -1139,6 +1149,21 @@ namespace Shakutori
         readonly System.Collections.Generic.List<Vector3> _tipNear = new System.Collections.Generic.List<Vector3>();
 
         /// <summary>落ちて、キノコなどの上ではね返った。</summary>
+        /// <summary>跳んで着地：足もとに小さな土けむり。高く跳んだときだけ、少しゆれる。</summary>
+        void OnHopLanded(float speed)
+        {
+            float k = worm.LastImpact;
+            float soft = Mathf.Max(worm.LastImpactSoftness, AreaProps.SoftGround(worm.TailPoint));
+            AudioManager.Instance?.Thud(0.1f + 0.5f * k, soft > 0.5f && worm.LastImpactMaterial == "ground" ? "leaf" : worm.LastImpactMaterial);
+            fx.Dust(worm.CenterPosition - worm.LastImpactNormal * 0.1f, worm.LastImpactNormal, 0.12f + 0.5f * k, soft);
+            if (worm.LastImpactMaterial == "leaf") fx.Burst(worm.TailPoint, 4 + ShakuMath.RoundToIntSafe(8f * k), new Color(0.55f, 0.78f, 0.32f, 1f));
+            PlatformFerry()?.Push(worm.CenterPosition, 0.4f + k);
+            collectibles.Impulse(worm.CenterPosition, 0.6f + 1.5f * k);
+            followCamera.Dip(0.12f + 0.5f * k);
+            if (k > 0.3f) followCamera.Shake(0.4f * k, -worm.LastImpactNormal);
+            if (creatures != null) creatures.Disturb(worm.CenterPosition, 1f + 2f * k);
+        }
+
         void OnBounced(float rebound)
         {
             float k = worm.LastImpact;

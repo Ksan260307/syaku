@@ -65,11 +65,11 @@ namespace Shakutori.Tests
         {
             yield return OnDeck();
             yield return Hold(Vector2.up, 1.6f);
-            int pivots = Worm.QuickPivots;
+            int pivots = Worm.QuickPivots, steers = Worm.SteerCount;
             GameInput.VirtualMove = Vector2.right;   // 歩いている途中で、右へ
             yield return Seconds(1.5f);
             ResetInput();
-            Assert.Greater(Worm.QuickPivots, pivots, "尾を動かさずに、次の一歩で頭を右へふり向ける");
+            Assert.IsTrue(Worm.QuickPivots > pivots || Worm.SteerCount > steers, "いまの一歩の途中か、尾を動かさずに次の一歩で、頭を右へふり向ける");
         }
 
         [UnityTest, Timeout(120000)]
