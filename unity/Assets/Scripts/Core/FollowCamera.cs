@@ -37,6 +37,9 @@ namespace Shakutori
         bool _init;
         Camera _cam;
         float _aimBlend;
+        // 落ちているあいだだけ、落ちる先を見下ろす（0〜1）。pitch は遊ぶ人が決めた角度なので、かえない（着いたら、もとの角度にもどる）
+        const float FallPitch = 42f;
+        float _fallLook;
         float _rush;             // 走る速さで広がる画角
         // ゆれは減衰ばね：ぶつかった力でぐっと下へ動き、行き来しながら小さくなっていく
         Vector2 _shakePos, _shakeVel;
@@ -127,6 +130,7 @@ namespace Shakutori
             if (target == null) return;
             _focus = target.CameraFocus;
             _currentDist = distance;
+            _fallLook = 0f;
             Vector3 h = Vector3.ProjectOnPlane(target.Heading, Vector3.up);
             if (faceHeading && h.sqrMagnitude > 1e-4f) yaw = Mathf.Atan2(h.x, h.z) * Mathf.Rad2Deg;
             _init = true;
@@ -181,8 +185,10 @@ namespace Shakutori
                     SaveSystem.Settings.cameraDistance = distance;
                     SaveSystem.SaveSettingsSoon();
                 }
-                // 落ちているときは、少し下（落ちる先）を見る
-                if (target.IsFalling) pitch = Mathf.Lerp(pitch, 42f, ShakuMath.DampFactor(3f, dt));
+                // 高い所から落ちているときは、少し下（落ちる先）を見る。
+                // 自分で跳んだとき・低い所からの「ぽてっ」・泳いでいるときは、見下ろさない
+                bool dropping = target.IsFalling && !target.IsHopping && !target.IsLowDrop && !target.IsSwimming;
+                _fallLook = Mathf.Lerp(_fallLook, dropping ? 1f : 0f, ShakuMath.DampFactor(3f, dt));
 
                 // 歩いているときは、しばらくすると後ろへ回り込む
                 // （こちらへ向かって歩いているときに回り込むと、ぐるぐる回り続けてしまうので行わない）
@@ -255,7 +261,7 @@ namespace Shakutori
             // 糸をねらうときは、肩ごしに少し寄る
             if (_aimBlend > 0f) want += Quaternion.Euler(0f, yaw, 0f) * Vector3.right * (0.35f * _aimBlend) + Vector3.up * (0.2f * _aimBlend);
             _focus = snap ? want : Vector3.SmoothDamp(_focus, want, ref _focusVel, target.IsMoving ? 0.17f : 0.13f, Mathf.Infinity, Mathf.Max(dt, 1e-4f));
-            Quaternion rot = Quaternion.Euler(pitch, yaw, 0f);
+            Quaternion rot = Quaternion.Euler(Mathf.Lerp(pitch, Mathf.Max(pitch, FallPitch), _fallLook), yaw, 0f);
             Vector3 back = rot * Vector3.back;
 
             // ホイール・ピンチのズームは、少しずつ（いきなり近づかない）

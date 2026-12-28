@@ -153,6 +153,52 @@ namespace Shakutori.Tests
             Assert.Greater(Vector3.Dot(Worm.Heading, Vector3.forward), 0.8f, "前を向いて着く");
         }
 
+        /// <summary>カメラが見下ろしている角度（度。+ が下）。</summary>
+        static float LookDown => Mathf.Asin(Mathf.Clamp(-Cam.transform.forward.y, -1f, 1f)) * Mathf.Rad2Deg;
+
+        [UnityTest, Timeout(120000)]
+        public IEnumerator HoppingAlong_DoesNotTipTheCameraDown()
+        {
+            yield return OnDeck();
+            // 台のはしから、前へ何度も跳ぶ（とちゅうで台から落ちないように、うしろから）
+            Worm.Spawn(_top + new Vector3(0f, 0f, -6f), Vector3.forward);
+            yield return FaceCamera(Vector3.forward);
+            yield return Seconds(1f);
+            float before = LookDown, most = before;
+            for (int i = 0; i < 4; i++)
+            {
+                int hops = Worm.HopCount;
+                GameInput.VirtualMove = Vector2.up;
+                yield return PressHop(0.1f);
+                yield return WaitUntil(() => Worm.HopCount > hops, 1f, "跳ぶ");
+                yield return WaitUntil(() => { most = Mathf.Max(most, LookDown); return !Worm.IsHopping; }, 3f, "着地");
+                Assert.IsFalse(Worm.IsFalling, $"台の上に着地している（{i + 1} 回目、{Worm.CenterPosition - _top}）");
+                ResetInput();
+                yield return Seconds(0.2f);
+            }
+            Assert.Less(most, before + 4f, $"跳んでいるあいだも、下を向かない（{before:0.0} 度 → 最大 {most:0.0} 度）");
+            Assert.AreEqual(before, LookDown, 2f, "何度跳んでも、カメラの角度はそのまま");
+        }
+
+        [UnityTest, Timeout(120000)]
+        public IEnumerator FallingFromHigh_LooksDown_ThenTheCameraComesBack()
+        {
+            yield return OnDeck();
+            // 広い台の上の、高い壁から手をはなす
+            Box(_top + new Vector3(0f, 4f, 0f), new Vector3(0.4f, 8f, 2f));
+            float x = _top.x + 0.2f, y = _top.y + 6.5f;
+            Worm.Spawn(new Vector3(x, y - 0.4f, _top.z), Vector3.right, new Vector3(x, y + 0.4f, _top.z), Vector3.right);
+            yield return FaceCamera(Vector3.forward);
+            yield return Seconds(1f);
+            float before = LookDown, most = before;
+            Worm.LetGo();
+            yield return WaitUntil(() => Worm.IsFalling, 1f, "手をはなす");
+            yield return WaitUntil(() => { most = Mathf.Max(most, LookDown); return !Worm.IsFalling; }, 6f, "着地");
+            Assert.Greater(most, before + 8f, $"高い所から落ちているときは、落ちる先を見る（{before:0.0} 度 → 最大 {most:0.0} 度）");
+            yield return Seconds(2.5f);
+            Assert.AreEqual(before, LookDown, 2f, "着地したら、もとの角度にもどる");
+        }
+
         [UnityTest, Timeout(120000)]
         public IEnumerator HoldingSpace_HopsHigher_AndABufferedPressHopsAgain()
         {
